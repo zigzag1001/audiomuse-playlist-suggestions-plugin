@@ -9,7 +9,7 @@
   "versions": [
     {
       "version": "0.1.0",
-      "min_core_version": "3.8.4",
+      "min_core_version": "3.8.3",
       "changelog": "First release: playlist picker, playlist-profile suggestions ranked by average embedding similarity, click-to-play demos with opening-preview fallback, and idempotent append via the core add_tracks_to_playlist API.",
       "imageUrl": "",
       "sourceUrl": "https://raw.githubusercontent.com/zigzag1001/audiomuse-playlist-suggestions-plugin/main/dist/playlist_suggestions-0.1.0.zip",

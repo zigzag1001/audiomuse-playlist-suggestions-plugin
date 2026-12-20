@@ -62,12 +62,12 @@ for how to launch the preview and the full set of states.
 ## Requirements
 
 1. **AudioMuse-AI with the append and page-scope support described below.**
-   The plugin uses two small core extensions beyond upstream AudioMuse-AI
-   v3.8.4. They are provided as a ready-to-apply patch in this repository at
-   [`core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch`](core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch)
-   and are described in [Core support](#core-support). Apply the patch to your
-   AudioMuse-AI checkout (or deploy a core that already carries the same
-   changes) before installing the plugin:
+   The catalog entry declares `"min_core_version": "3.8.3"`, and the plugin
+   uses two small core extensions that are not in upstream AudioMuse-AI v3.8.3
+   or v3.8.4. Ready-to-apply patches for both releases live in
+   [`core-patch/`](core-patch/) and are described in [Core support](#core-support).
+   Apply the patch matching your core (or deploy a core that already carries
+   the same changes) before installing the plugin:
    - `tasks.mediaserver.add_tracks_to_playlist(playlist_id, item_ids)` and its
      five provider adapters (Jellyfin, Emby, Plex, Navidrome, Lyrion), so a song
      can be appended without rewriting the playlist. Without it the plugin
@@ -106,11 +106,13 @@ Catalog tab.
 ### 1. Apply the core support patch (once)
 
 The plugin's safe append and per-server scope need the small core additions in
-[`core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch`](core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch).
-Apply it to an AudioMuse-AI v3.8.4 checkout, commit/deploy that core, and
-restart AudioMuse-AI before installing the plugin. See [Core support](#core-support)
-for the exact commands and what the patch changes. If your AudioMuse-AI already
-carries these changes, skip this step.
+[`core-patch/`](core-patch/): use
+`audiomuse-3.8.3-playlist-suggestions-core.patch` on AudioMuse-AI v3.8.3, or
+`audiomuse-3.8.4-playlist-suggestions-core.patch` on v3.8.4. Apply the matching
+patch, commit/deploy that core, and restart AudioMuse-AI before installing the
+plugin. See [Core support](#core-support) for the exact commands and what the
+patch changes. If your AudioMuse-AI already carries these changes, skip this
+step. Cores older than 3.8.3 are not supported and will not list the plugin.
 
 ### 2. Add the repository and install
 
@@ -407,12 +409,26 @@ build messages. Plugin log lines start with `Playlist Suggestions:` under the
 
 ## Core support
 
-Upstream AudioMuse-AI v3.8.4 does not expose a safe way to append to an existing
-playlist, and its plugin page wrapper cannot declare per-server scope. This
-repository carries the exact core diff needed by the plugin in
-[`core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch`](core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch),
-tested against AudioMuse-AI v3.8.4 (`f8aad9bd`). The patch contains the runtime
-changes, the updated core plugin API docs and the two new core unit-test files.
+Upstream AudioMuse-AI v3.8.3 and v3.8.4 do not expose a safe way to append to an
+existing playlist, and their plugin page wrapper cannot declare per-server
+scope. This repository carries the core diff needed by the plugin as two
+ready-to-apply patches, one per supported core release:
+
+| Core release | Patch | Tested commit |
+|---|---|---|
+| v3.8.3 | [`core-patch/audiomuse-3.8.3-playlist-suggestions-core.patch`](core-patch/audiomuse-3.8.3-playlist-suggestions-core.patch) | `v3.8.3` tag (`00efedb8`) |
+| v3.8.4 | [`core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch`](core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch) | `f8aad9bd` |
+
+The plugin catalog entry declares `"min_core_version": "3.8.3"`, so a stock
+v3.8.3 or newer core lists the plugin. **The core patch is still required for
+the + button and the per-server scope chip.** Applying the patch does not
+change the core's `APP_VERSION`; it adds the missing APIs to that release.
+
+The two patches contain the same runtime, docs and test changes. The only
+difference is the `templates/includes/layout.html` hunk: v3.8.4 added a
+`vocal_filter.js` include that v3.8.3 does not have, so the v3.8.3 page-scope
+hunk only switches the scope variable and container attribute; its page-scope
+test file accordingly omits the vocal-filter assertions.
 
 ### What the patch adds
 
@@ -435,32 +451,52 @@ The plugin itself never patches core code at runtime and never falls back to
 
 ### Apply the patch
 
-From a clean AudioMuse-AI v3.8.4 checkout (no other local changes touching these
-files):
+From a clean AudioMuse-AI checkout of the matching release (no other local
+changes touching these files), apply the patch for your version:
 
 ```powershell
+# AudioMuse-AI v3.8.3
+cd C:/src/AudioMuse-AI
+git apply --check ../audiomuse-playlist-suggestions-plugin/core-patch/audiomuse-3.8.3-playlist-suggestions-core.patch
+git apply ../audiomuse-playlist-suggestions-plugin/core-patch/audiomuse-3.8.3-playlist-suggestions-core.patch
+```
+
+```powershell
+# AudioMuse-AI v3.8.4
 cd C:/src/AudioMuse-AI
 git apply --check ../audiomuse-playlist-suggestions-plugin/core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch
 git apply ../audiomuse-playlist-suggestions-plugin/core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch
 ```
 
-If your checkout already has later upstream changes in those files, use
+If your checkout already has other upstream changes in those files, use
 `git apply --3way` or merge the changes manually. Commit/deploy that core and
 restart AudioMuse-AI's Flask container before installing the plugin.
 
-**Verification of the patch:** applied cleanly to a pristine v3.8.4 worktree;
-the existing media-server suites plus the new append and page-scope suites
-passed there: **367 tests passed**. The patch has not been submitted upstream;
-until it is merged, install it alongside this plugin. The companion
-AudioMuse-AI v3.8.4 checkout used to build and certify this plugin carries
-these changes; the plugin unit tests and browser certification ran against it.
+### Verification of the patches
+
+| Check | v3.8.3 + 3.8.3 patch | v3.8.4 + 3.8.4 patch |
+|---|---|---|
+| Patch applies cleanly to a pristine checkout | yes | yes |
+| Core media-server + append + page-scope tests | 367 passed | 367 passed |
+| Plugin unit tests (`test/unit`, 178 tests) | 178 passed | 178 passed |
+| Browser suite against real plugin + real core shell | 40/40 passed | 40/40 passed |
+
+The committed browser report and screenshots under
+`plugins/playlist_suggestions/dev/artifacts/` are from the v3.8.4 certification
+run. The v3.8.3 browser run used the same 40-test suite against a pristine
+v3.8.3 checkout with the v3.8.3 patch and passed 40/40 in about 84 seconds; its
+temporary report is not committed.
+
+The patches have not been submitted upstream; until they are merged, install
+one alongside this plugin. The companion AudioMuse-AI v3.8.4 checkout used to
+build and certify this plugin carries the same runtime changes.
 
 ## Files
 
 | Path | Purpose |
 |---|---|
 | `manifest.json` | Single-plugin custom catalog for **Plugins > Repositories**. Lists only Playlist Suggestions; `pluginUrl` points at the raw root `plugin.json`. Generated by the build script. |
-| `plugin.json` | Plugin manifest / release entry at the raw root URL: id, name, author, description, Flask target, version list, `min_core_version`, raw `sourceUrl` and md5 `checksum`. |
+| `plugin.json` | Plugin manifest / release entry at the raw root URL: id, name, author, description, Flask target, version list, `min_core_version` (`3.8.3`), raw `sourceUrl` and md5 `checksum`. |
 | `dist/playlist_suggestions-0.1.0.zip` | Installable runtime package referenced by `plugin.json`. Contains only `__init__.py`, `service.py`, `recommender.py`, the template and the CSS/JS; reproducible and checksum-matched. |
 | `plugins/playlist_suggestions/__init__.py` | Blueprint, page route, JSON API routes, page config, player URLs and `register(ctx)`. |
 | `plugins/playlist_suggestions/service.py` | Playlist normalisation, profile + candidate ranking pipeline, append checks, server scoping and error mapping. |
@@ -470,7 +506,8 @@ these changes; the plugin unit tests and browser certification ran against it.
 | `plugins/playlist_suggestions/static/playlist_suggestions.js` | Vanilla JS for playlist picker, suggestion queue, shared audio player, add state and toasts. |
 | `plugins/playlist_suggestions/dev/` | QA preview harness, mock data/audio, browser-suite docs and screenshots (not part of the shipped zip). |
 | `scripts/build_catalog.py` | Builds the deterministic zip in `dist/`, writes raw `sourceUrl`/`checksum` into `plugin.json` and regenerates `manifest.json`. |
-| `core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch` | Exact core diff required by the plugin (append API, `page_scope`, docs, core tests). |
+| `core-patch/audiomuse-3.8.3-playlist-suggestions-core.patch` | Core diff required on AudioMuse-AI v3.8.3 (append API, `page_scope`, docs, core tests). |
+| `core-patch/audiomuse-3.8.4-playlist-suggestions-core.patch` | Core diff required on AudioMuse-AI v3.8.4 (same runtime changes plus the v3.8.4 vocal-filter scope line). |
 | `test/unit/` | 178 plugin unit tests (recommender, service, routes) plus a lightweight `conftest.py` that locates the companion core checkout. |
 | `test/ui/run_ui_tests.js` | 40-test Playwright browser suite (Edge/Chromium via `playwright-core`); see the dev README. |
 | `LICENSE` | GNU Affero General Public License v3.0, matching AudioMuse-AI. |
@@ -528,8 +565,8 @@ python -m pytest -p no:cacheprovider -q `
 
 Expected: **367 passed** (the existing Jellyfin, Emby, Plex, Navidrome and
 Lyrion media-server suites plus 56 append tests and 25 page-scope tests). These
-were also verified on a pristine v3.8.4 checkout after applying only the core
-patch.
+were verified on pristine v3.8.3 and v3.8.4 checkouts after applying the
+matching core patch.
 
 ### Preview harness and browser suite
 
@@ -562,9 +599,11 @@ core checkout after its old plugin folder was removed.
   this build; verify on your server before relying on them for a large cleanup.
   The core's existing playlist creation paths remain covered by the existing
   media-server regression tests.
-- The core patch was tested on a pristine v3.8.4 tree (367 core tests). It has
+- The core patches were tested on pristine v3.8.3 and v3.8.4 trees (367 core
+  tests each, 178 plugin unit tests and 40/40 browser tests on both). They have
   not been submitted upstream; later upstream changes to the same files may
-  require `git apply --3way` or manual merging.
+  require `git apply --3way` or manual merging. `min_core_version` is `3.8.3`;
+  v3.8.3 and v3.8.4 both need their matching patch.
 - Playlist reads and appends are separate calls, so a concurrent edit from
   another client between the duplicate check and the append can still race.
   The append itself is an atomic provider call adding only the new track; it
@@ -585,7 +624,8 @@ core checkout after its old plugin folder was removed.
 **0.1.0** - first release: playlist picker, playlist-profile suggestions,
 click-to-play neural demos with opening-preview fallback, idempotent append via
 the core `add_tracks_to_playlist` API, multi-server support and a single-plugin
-raw-GitHub catalog.
+raw-GitHub catalog. Requires AudioMuse-AI 3.8.3 or newer with the matching core
+support patch.
 
 ## License
 
