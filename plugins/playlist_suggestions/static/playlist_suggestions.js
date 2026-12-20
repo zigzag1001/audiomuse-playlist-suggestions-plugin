@@ -268,7 +268,7 @@
         if (id === null || id === undefined || id === '') {
             id = null;
         }
-        return { id: id, name: name || 'your Navidrome server' };
+        return { id: id, name: name || 'your music server' };
     }
 
     var config = readConfig();
@@ -512,7 +512,7 @@
             if (els.serverName) {
                 els.serverName.textContent = state.serverName || 'Selected server';
             }
-            els.serverPill.title = 'Playlists and suggestions are scoped to ' + (state.serverName || 'the selected Navidrome server');
+            els.serverPill.title = 'Playlists and suggestions are scoped to ' + (state.serverName || 'the selected music server');
         } else {
             els.serverPill.hidden = true;
         }
@@ -530,7 +530,7 @@
 
         els.refreshPlaylists.disabled = loading;
         els.refreshPlaylists.setAttribute('aria-busy', loading ? 'true' : 'false');
-        els.refreshPlaylists.title = loading ? 'Refreshing playlists…' : 'Reload the playlist list from your Navidrome server';
+        els.refreshPlaylists.title = loading ? 'Refreshing playlists…' : 'Reload the playlist list from your music server';
         els.select.disabled = loading || !hasOptions;
         els.playlistLoading.hidden = !(loading && !hasOptions);
         els.playlistEmpty.hidden = !showEmpty;

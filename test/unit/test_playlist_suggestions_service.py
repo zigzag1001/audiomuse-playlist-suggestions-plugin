@@ -8,19 +8,21 @@
 
 """Unit tests for the Playlist Suggestions service layer.
 
-Exercises Navidrome-only server selection, playlist normalisation, the
-playlist-profile ranking flow, the IVF index path and its keyset-paged embedding
-scan fallback, provider-id translation boundaries, and the idempotent append
-operation without touching a real database, media server or Flask request.
+Exercises supported-server selection, playlist normalisation, the playlist-profile
+ranking flow, the IVF index path and its keyset-paged embedding scan fallback,
+provider-id translation boundaries, and the idempotent append operation without
+touching a real database, media server or Flask request.
 
 Main Features:
 * Pure fake provider, registry and IDF functions exercised in-process.
-* Only Navidrome servers are offered; other server types are rejected and a
-  configuration without Navidrome reports ``navidrome_required``.
+* Navidrome, Jellyfin, Emby and Plex are supported; Lyrion and unknown server
+  types are rejected and a configuration without a supported server reports
+  ``supported_server_required``.
 * Recommendation order and fit values are checked against hand-computable
   vectors; existing, duplicate and over-capped songs are filtered out.
-* Append checks canonical id translation, duplicate clicks, the stock Navidrome
-  ``_add_to_playlist`` helper, failed appends and a missing helper.
+* Append checks canonical id translation, duplicate clicks, per-provider
+  dispatch to the stock Navidrome, Jellyfin, Emby and Plex append helpers,
+  failed appends, Emby credential/Plex identity failures and missing helpers.
 """
 
 import importlib.util
@@ -70,12 +72,47 @@ SERVERS = [
         'is_default': False,
         'creds': {},
     },
+    {
+        'server_id': 'srv-jf',
+        'name': 'Jellyfin',
+        'server_type': 'jellyfin',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-emby',
+        'name': 'Emby',
+        'server_type': 'emby',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-plex',
+        'name': 'Plex',
+        'server_type': 'plex',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-lyrion',
+        'name': 'Lyrion',
+        'server_type': 'lyrion',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-other',
+        'name': 'Other',
+        'server_type': 'subsonic',
+        'is_default': False,
+        'creds': {},
+    },
 ]
 
 MIXED_SERVERS = [
     {
-        'server_id': 'srv-home',
-        'name': 'Home',
+        'server_id': 'srv-jf',
+        'name': 'Jellyfin',
         'server_type': 'jellyfin',
         'is_default': True,
         'creds': {},
@@ -88,6 +125,58 @@ MIXED_SERVERS = [
         'creds': {},
     },
     {
+        'server_id': 'srv-emby',
+        'name': 'Emby',
+        'server_type': 'emby',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-plex',
+        'name': 'Plex',
+        'server_type': 'plex',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-lyrion',
+        'name': 'Lyrion',
+        'server_type': 'lyrion',
+        'is_default': False,
+        'creds': {},
+    },
+]
+
+LYRION_DEFAULT_SERVERS = [
+    {
+        'server_id': 'srv-lyrion',
+        'name': 'Lyrion',
+        'server_type': 'lyrion',
+        'is_default': True,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-cabin',
+        'name': 'Cabin',
+        'server_type': 'navidrome',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-jf',
+        'name': 'Jellyfin',
+        'server_type': 'jellyfin',
+        'is_default': False,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-emby',
+        'name': 'Emby',
+        'server_type': 'emby',
+        'is_default': False,
+        'creds': {},
+    },
+    {
         'server_id': 'srv-plex',
         'name': 'Plex',
         'server_type': 'plex',
@@ -96,22 +185,53 @@ MIXED_SERVERS = [
     },
 ]
 
-NON_NAVIDROME_SERVERS = [
+UNSUPPORTED_SERVERS = [
     {
-        'server_id': 'srv-home',
-        'name': 'Home',
-        'server_type': 'jellyfin',
+        'server_id': 'srv-lyrion',
+        'name': 'Lyrion',
+        'server_type': 'lyrion',
         'is_default': True,
         'creds': {},
     },
     {
-        'server_id': 'srv-plex',
-        'name': 'Plex',
-        'server_type': 'plex',
+        'server_id': 'srv-other',
+        'name': 'Other',
+        'server_type': 'subsonic',
         'is_default': False,
         'creds': {},
     },
 ]
+
+_PROVIDERS = ('navidrome', 'jellyfin', 'emby', 'plex')
+_PROVIDER_LABELS = {
+    'navidrome': 'Navidrome',
+    'jellyfin': 'Jellyfin',
+    'emby': 'Emby',
+    'plex': 'Plex',
+}
+_PROVIDER_SERVERS = {
+    'navidrome': 'srv-home',
+    'jellyfin': 'srv-jf',
+    'emby': 'srv-emby',
+    'plex': 'srv-plex',
+}
+_APPEND_CALL_ATTRS = {
+    'navidrome': 'add_calls',
+    'jellyfin': 'jellyfin_calls',
+    'emby': 'emby_calls',
+    'plex': 'plex_calls',
+}
+_REQUIRED_HELPERS = {
+    'navidrome': ('_add_to_playlist',),
+    'jellyfin': ('_add_items_to_playlist',),
+    'emby': ('_add_items_to_playlist', '_emby_user_id', '_emby_headers_from_creds'),
+    'plex': ('_machine_identifier', '_add_items'),
+}
+_UNSET = object()
+_APPEND_ERROR_MESSAGE = (
+    'The music server did not accept the song. Check that the playlist still exists and that '
+    'the configured server user may edit it, then try again.'
+)
 
 
 class FakeRegistry:
@@ -177,12 +297,123 @@ def _playlist(playlist_id='pl-1', name='Road Trip', count=2):
     return raw
 
 
+def _append_calls_for(calls, provider):
+    return getattr(calls, _APPEND_CALL_ATTRS[provider])
+
+
+def _append_unsupported_message(label):
+    return (
+        f'This AudioMuse-AI build does not provide the {label} playlist update helper '
+        'needed to add songs to an existing playlist.'
+    )
+
+
+def _make_backend(
+    provider,
+    calls,
+    *,
+    result=True,
+    exc=None,
+    add=None,
+    user_id='emby-user-1',
+    headers=_UNSET,
+    machine_id='plex-machine-1',
+    machine_exc=None,
+):
+    def finish(playlist_id, item_ids, *extra):
+        if exc is not None:
+            raise exc
+        if add is not None:
+            return add(playlist_id, item_ids, *extra)
+        return result
+
+    if provider == 'navidrome':
+        def add_to_playlist(playlist_id, item_ids):
+            calls.add_calls.append((playlist_id, list(item_ids)))
+            return finish(playlist_id, item_ids)
+
+        return SimpleNamespace(_add_to_playlist=add_to_playlist)
+
+    if provider == 'jellyfin':
+        def add_items_to_playlist(playlist_id, item_ids):
+            calls.jellyfin_calls.append((playlist_id, list(item_ids)))
+            return finish(playlist_id, item_ids)
+
+        return SimpleNamespace(_add_items_to_playlist=add_items_to_playlist)
+
+    if provider == 'emby':
+        resolved_headers = (
+            {'X-Emby-Token': 'emby-token'} if headers is _UNSET else headers
+        )
+
+        def emby_user_id():
+            calls.emby_user_id_calls.append(True)
+            return user_id
+
+        def emby_headers_from_creds():
+            calls.emby_headers_calls.append(True)
+            return resolved_headers
+
+        def add_items_to_playlist(playlist_id, item_ids, user_id_arg, headers_arg):
+            calls.emby_calls.append((playlist_id, list(item_ids), user_id_arg, headers_arg))
+            return finish(playlist_id, item_ids)
+
+        return SimpleNamespace(
+            _add_items_to_playlist=add_items_to_playlist,
+            _emby_user_id=emby_user_id,
+            _emby_headers_from_creds=emby_headers_from_creds,
+        )
+
+    if provider == 'plex':
+        def machine_identifier():
+            calls.plex_machine_calls.append(True)
+            if machine_exc is not None:
+                raise machine_exc
+            return machine_id
+
+        def add_items(playlist_id, item_ids, machine_id_arg):
+            calls.plex_calls.append((playlist_id, list(item_ids), machine_id_arg))
+            return finish(playlist_id, item_ids)
+
+        return SimpleNamespace(_machine_identifier=machine_identifier, _add_items=add_items)
+
+    raise AssertionError(f'unknown provider: {provider}')
+
+
+def _install_backend(env, provider, calls, *, available=True, **kwargs):
+    backend = _make_backend(provider, calls, **kwargs) if available else SimpleNamespace()
+    env.monkeypatch.setattr(service, f'{provider}_backend', backend)
+    return backend
+
+
+def _backend_with_helpers(
+    provider,
+    calls,
+    *,
+    missing=(),
+    non_callable=(),
+    non_callable_value='not callable',
+):
+    backend = _make_backend(provider, calls)
+    for name in missing:
+        delattr(backend, name)
+    for name in non_callable:
+        setattr(backend, name, non_callable_value)
+    return backend
+
+
 def _providers(env, *, playlists, tracks, add=None, add_exc=None, add_available=True):
     calls = SimpleNamespace(
         playlists=0,
         track_reads=[],
-        add_calls=[],
         tracks_by_ids=[],
+        add_calls=[],
+        jellyfin_calls=[],
+        emby_calls=[],
+        plex_calls=[],
+        emby_user_id_calls=[],
+        emby_headers_calls=[],
+        plex_machine_calls=[],
     )
 
     def get_all_playlists():
@@ -197,25 +428,25 @@ def _providers(env, *, playlists, tracks, add=None, add_exc=None, add_available=
     env.monkeypatch.setattr(service.mediaserver, 'get_playlist_track_ids', get_playlist_track_ids)
 
     def forbidden(*args, **kwargs):
-        pytest.fail('add_song must only use Navidrome _add_to_playlist; it must never rewrite the playlist')
+        pytest.fail(
+            'add_song must use the selected provider append helper; it must never rewrite the playlist'
+        )
 
     env.monkeypatch.setattr(
         service.mediaserver, 'create_or_replace_playlist', forbidden, raising=False
     )
 
-    if add_available:
-        def add_to_playlist(playlist_id, item_ids):
-            calls.add_calls.append((playlist_id, list(item_ids)))
-            if add_exc is not None:
-                raise add_exc
-            if add is not None:
-                return add(playlist_id, item_ids)
-            return True
-
-        backend = SimpleNamespace(_add_to_playlist=add_to_playlist)
-    else:
-        backend = SimpleNamespace()
-    env.monkeypatch.setattr(service, 'navidrome_backend', backend)
+    _install_backend(
+        env,
+        'navidrome',
+        calls,
+        available=add_available,
+        add=add,
+        exc=add_exc,
+    )
+    _install_backend(env, 'jellyfin', calls)
+    _install_backend(env, 'emby', calls)
+    _install_backend(env, 'plex', calls)
     return calls
 
 
@@ -339,14 +570,26 @@ class TestPlaylistListing:
         assert caught.value.code == 'media_server_error'
 
 
-class TestNavidromeOnlyServerSelection:
-    def test_server_options_only_returns_navidrome_public_dicts(self, env):
+class TestSupportedServerSelection:
+    def test_supported_server_types_constant(self):
+        assert service.SUPPORTED_SERVER_TYPES == frozenset(
+            {'navidrome', 'jellyfin', 'emby', 'plex'}
+        )
+
+    def test_server_options_returns_only_supported_public_dicts(self, env):
         _set_servers(env, [
+            {
+                'server_id': 'srv-lyrion',
+                'name': 'Lyrion',
+                'server_type': 'lyrion',
+                'is_default': True,
+                'creds': {'password': 'secret'},
+            },
             {
                 'server_id': 'srv-home',
                 'name': 'Home',
                 'server_type': 'jellyfin',
-                'is_default': True,
+                'is_default': False,
                 'creds': {'password': 'secret'},
             },
             {
@@ -354,12 +597,26 @@ class TestNavidromeOnlyServerSelection:
                 'name': 'Cabin',
                 'server_type': 'navidrome',
                 'is_default': False,
-                'creds': {'password': 'secret'},
+                'creds': {},
+            },
+            {
+                'server_id': 'srv-emby',
+                'name': 'Emby',
+                'server_type': 'emby',
+                'is_default': False,
+                'creds': {},
             },
             {
                 'server_id': 'srv-plex',
                 'name': 'Plex',
                 'server_type': 'plex',
+                'is_default': False,
+                'creds': {},
+            },
+            {
+                'server_id': 'srv-mixed-case',
+                'name': 'Mixed Case',
+                'server_type': 'Jellyfin',
                 'is_default': False,
                 'creds': {},
             },
@@ -372,45 +629,49 @@ class TestNavidromeOnlyServerSelection:
         ])
 
         assert env.svc.server_options() == [
+            {'id': 'srv-home', 'name': 'Home', 'type': 'jellyfin', 'is_default': False},
             {'id': 'srv-cabin', 'name': 'Cabin', 'type': 'navidrome', 'is_default': False},
+            {'id': 'srv-emby', 'name': 'Emby', 'type': 'emby', 'is_default': False},
+            {'id': 'srv-plex', 'name': 'Plex', 'type': 'plex', 'is_default': False},
+            {'id': 'srv-mixed-case', 'name': 'Mixed Case', 'type': 'Jellyfin', 'is_default': False},
         ]
 
-    def test_default_navidrome_is_used_when_it_is_flagged_default(self, env):
-        _set_servers(env, [
-            {
-                'server_id': 'srv-home',
-                'name': 'Home',
-                'server_type': 'jellyfin',
-                'is_default': True,
-                'creds': {},
-            },
-            {
-                'server_id': 'srv-cabin',
-                'name': 'Cabin',
-                'server_type': 'navidrome',
-                'is_default': False,
-                'creds': {},
-            },
-            {
-                'server_id': 'srv-den',
-                'name': 'Den',
-                'server_type': 'navidrome',
-                'is_default': True,
-                'creds': {},
-            },
-        ])
+    def test_default_supported_server_is_used_when_flagged_default(self, env):
+        _set_servers(env, MIXED_SERVERS)
         _providers(env, playlists=[_playlist()], tracks=[])
 
         result = env.svc.list_playlists()
 
-        assert env.scopes == ['srv-den']
-        assert result['server']['id'] == 'srv-den'
+        assert env.scopes == ['srv-jf']
+        assert result['server'] == {
+            'id': 'srv-jf', 'name': 'Jellyfin', 'type': 'jellyfin', 'is_default': True,
+        }
 
     @pytest.mark.parametrize('operation', ['list_playlists', 'suggest', 'add_song'])
-    def test_operations_fall_back_to_first_navidrome_when_default_is_other_type(
+    def test_operations_use_supported_default_server(self, env, operation):
+        _set_servers(env, MIXED_SERVERS)
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _track_lookup(env, {})
+
+        result = _call_server_operation(env, operation)
+
+        assert env.scopes == ['srv-jf']
+        if operation == 'list_playlists':
+            assert result['server']['id'] == 'srv-jf'
+            assert calls.add_calls == []
+        elif operation == 'suggest':
+            assert result['reason'] == 'no_analysis'
+            assert calls.add_calls == []
+        else:
+            assert result['added'] is True
+            assert calls.jellyfin_calls == [('pl-1', ['c1'])]
+            assert calls.add_calls == []
+
+    @pytest.mark.parametrize('operation', ['list_playlists', 'suggest', 'add_song'])
+    def test_operations_fall_back_to_first_supported_when_default_is_unsupported(
         self, env, operation
     ):
-        _set_servers(env, MIXED_SERVERS)
+        _set_servers(env, LYRION_DEFAULT_SERVERS)
         calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
         _track_lookup(env, {})
 
@@ -419,6 +680,7 @@ class TestNavidromeOnlyServerSelection:
         assert env.scopes == ['srv-cabin']
         if operation == 'list_playlists':
             assert result['server']['id'] == 'srv-cabin'
+            assert result['server']['type'] == 'navidrome'
             assert calls.add_calls == []
         elif operation == 'suggest':
             assert result['reason'] == 'no_analysis'
@@ -426,10 +688,50 @@ class TestNavidromeOnlyServerSelection:
         else:
             assert result['added'] is True
             assert calls.add_calls == [('pl-1', ['c1'])]
+            assert calls.jellyfin_calls == []
 
-    @pytest.mark.parametrize('requested', ['srv-home', 'Home', 'home', 'srv-plex'])
-    def test_explicit_non_navidrome_server_is_rejected(self, env, requested):
-        _set_servers(env, MIXED_SERVERS)
+    @pytest.mark.parametrize(
+        'server_id, expected_name, expected_type, expected_default',
+        [
+            ('srv-home', 'Home', 'navidrome', True),
+            ('srv-cabin', 'Cabin', 'navidrome', False),
+            ('srv-jf', 'Jellyfin', 'jellyfin', False),
+            ('srv-emby', 'Emby', 'emby', False),
+            ('srv-plex', 'Plex', 'plex', False),
+        ],
+    )
+    def test_supported_servers_can_be_selected_explicitly(
+        self, env, server_id, expected_name, expected_type, expected_default
+    ):
+        _set_servers(env, SERVERS)
+        _providers(env, playlists=[_playlist()], tracks=[])
+
+        result = env.svc.list_playlists(server_id=server_id)
+
+        assert env.scopes == [server_id]
+        assert result['server'] == {
+            'id': server_id,
+            'name': expected_name,
+            'type': expected_type,
+            'is_default': expected_default,
+        }
+
+    @pytest.mark.parametrize(
+        'requested, expected_id',
+        [('Jellyfin', 'srv-jf'), ('emby', 'srv-emby'), ('PLEX', 'srv-plex')],
+    )
+    def test_supported_server_can_be_selected_by_name(self, env, requested, expected_id):
+        _set_servers(env, SERVERS)
+        _providers(env, playlists=[_playlist()], tracks=[])
+
+        result = env.svc.list_playlists(server_id=requested)
+
+        assert env.scopes == [expected_id]
+        assert result['server']['id'] == expected_id
+
+    @pytest.mark.parametrize('requested', ['srv-lyrion', 'Lyrion', 'lyrion', 'srv-other'])
+    def test_explicit_unsupported_server_is_rejected(self, env, requested):
+        _set_servers(env, SERVERS)
         calls = _providers(env, playlists=[_playlist()], tracks=[])
 
         with pytest.raises(ServiceError) as caught:
@@ -437,29 +739,35 @@ class TestNavidromeOnlyServerSelection:
 
         assert caught.value.status == 400
         assert caught.value.code == 'unsupported_server'
-        assert 'only supports Navidrome' in caught.value.message
+        assert caught.value.message == (
+            'Playlist Suggestions only supports Navidrome, Jellyfin, Emby and Plex servers. '
+            'Lyrion is not supported. Choose a supported server or add one in Settings > Servers.'
+        )
         assert env.scopes == []
         assert calls.playlists == 0
 
     @pytest.mark.parametrize('operation', ['list_playlists', 'suggest', 'add_song'])
-    def test_operations_reject_explicit_non_navidrome_server(self, env, operation):
-        _set_servers(env, MIXED_SERVERS)
+    def test_operations_reject_explicit_unsupported_server(self, env, operation):
+        _set_servers(env, SERVERS)
         calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
 
         with pytest.raises(ServiceError) as caught:
-            _call_server_operation(env, operation, server_id='srv-home')
+            _call_server_operation(env, operation, server_id='srv-lyrion')
 
         assert caught.value.status == 400
         assert caught.value.code == 'unsupported_server'
-        assert 'only supports Navidrome' in caught.value.message
+        assert 'Lyrion is not supported' in caught.value.message
         assert env.scopes == []
         assert calls.playlists == 0
         assert calls.track_reads == []
         assert calls.add_calls == []
+        assert calls.jellyfin_calls == []
+        assert calls.emby_calls == []
+        assert calls.plex_calls == []
 
     @pytest.mark.parametrize('operation', ['list_playlists', 'suggest', 'add_song'])
-    def test_operations_require_navidrome_when_none_configured(self, env, operation):
-        _set_servers(env, NON_NAVIDROME_SERVERS)
+    def test_operations_require_supported_server_when_none_configured(self, env, operation):
+        _set_servers(env, UNSUPPORTED_SERVERS)
         calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
 
         assert env.svc.server_options() == []
@@ -467,8 +775,11 @@ class TestNavidromeOnlyServerSelection:
             _call_server_operation(env, operation)
 
         assert caught.value.status == 400
-        assert caught.value.code == 'navidrome_required'
-        assert 'Navidrome' in caught.value.message
+        assert caught.value.code == 'supported_server_required'
+        assert caught.value.message == (
+            'Playlist Suggestions requires one of these music servers: Navidrome, Jellyfin, Emby '
+            'and Plex. Add a supported server in Settings > Servers, then reload this page.'
+        )
         assert env.scopes == []
         assert calls.playlists == 0
         assert calls.track_reads == []
@@ -929,20 +1240,41 @@ class TestAddToPlaylist:
         assert result['track_count_confirmed'] is True
         assert env.registry.translate_calls == []
 
-    def test_provider_id_is_translated_for_secondary_server(self, env):
+    @pytest.mark.parametrize(
+        'server_id, provider, expected_call',
+        [
+            ('srv-cabin', 'navidrome', ('pl-1', ['prov-c1'])),
+            ('srv-jf', 'jellyfin', ('pl-1', ['prov-c1'])),
+            (
+                'srv-emby',
+                'emby',
+                ('pl-1', ['prov-c1'], 'emby-user-1', {'X-Emby-Token': 'emby-token'}),
+            ),
+            ('srv-plex', 'plex', ('pl-1', ['prov-c1'], 'plex-machine-1')),
+        ],
+    )
+    def test_provider_id_is_translated_and_routed_for_each_provider(
+        self, env, server_id, provider, expected_call
+    ):
         calls = _providers(env, playlists=[_playlist(count=1)], tracks=['prov-p1'])
         env.registry.canonical = {'prov-p1': 'canon-p1', 'prov-c1': 'canon-c1'}
         env.registry.provider = {'canon-c1': 'prov-c1', 'canon-p1': 'prov-p1'}
 
-        result = env.svc.add_song('pl-1', 'prov-c1', server_id='srv-cabin')
+        result = env.svc.add_song('pl-1', 'prov-c1', server_id=server_id)
 
-        assert env.scopes == ['srv-cabin']
+        assert env.scopes == [server_id]
         assert env.registry.canonical_calls == [
-            (['prov-p1'], 'srv-cabin'),
-            (['prov-c1'], 'srv-cabin'),
+            (['prov-p1'], server_id),
+            (['prov-c1'], server_id),
         ]
-        assert env.registry.translate_calls == [(['canon-c1'], 'srv-cabin')]
-        assert calls.add_calls == [('pl-1', ['prov-c1'])]
+        assert env.registry.translate_calls == [(['canon-c1'], server_id)]
+        assert _append_calls_for(calls, provider) == [expected_call]
+        assert [p for p in _PROVIDERS if _append_calls_for(calls, p)] == [provider]
+        if provider == 'emby':
+            assert calls.emby_user_id_calls == [True]
+            assert calls.emby_headers_calls == [True]
+        elif provider == 'plex':
+            assert calls.plex_machine_calls == [True]
         assert result['item_id'] == 'prov-c1'
         assert result['added'] is True
 
@@ -968,62 +1300,216 @@ class TestAddToPlaylist:
         assert calls.add_calls == []
         assert calls.track_reads == ['pl-1']
 
-    def test_append_returning_false_is_reported(self, env):
-        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'], add=lambda *a: False)
+    @pytest.mark.parametrize(
+        'server_id, provider',
+        [
+            ('srv-home', 'navidrome'),
+            ('srv-jf', 'jellyfin'),
+            ('srv-emby', 'emby'),
+            ('srv-plex', 'plex'),
+        ],
+    )
+    def test_append_returning_false_is_reported(self, env, server_id, provider):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _install_backend(env, provider, calls, result=False)
         with pytest.raises(ServiceError) as caught:
-            env.svc.add_song('pl-1', 'c1')
+            env.svc.add_song('pl-1', 'c1', server_id=server_id)
         assert caught.value.status == 502
         assert caught.value.code == 'append_failed'
-        assert 'Navidrome did not accept the song' in caught.value.message
-        assert calls.add_calls == [('pl-1', ['c1'])]
+        assert caught.value.message == _APPEND_ERROR_MESSAGE
+        assert len(_append_calls_for(calls, provider)) == 1
         assert calls.track_reads == ['pl-1']
-
-    def test_append_exception_is_reported(self, env):
-        calls = _providers(
-            env, playlists=[_playlist(count=1)], tracks=['p1'],
-            add_exc=RuntimeError('socket closed'),
-        )
-        with pytest.raises(ServiceError) as caught:
-            env.svc.add_song('pl-1', 'c1')
-        assert caught.value.status == 502
-        assert caught.value.code == 'append_failed'
-        assert 'Navidrome did not accept the song' in caught.value.message
-        assert 'socket closed' not in caught.value.message
-        assert calls.add_calls == [('pl-1', ['c1'])]
-        assert calls.track_reads == ['pl-1']
-
-    def test_append_helper_not_implemented_is_reported_as_append_failed(self, env):
-        calls = _providers(
-            env, playlists=[_playlist(count=1)], tracks=['p1'],
-            add_exc=NotImplementedError('not supported'),
-        )
-        with pytest.raises(ServiceError) as caught:
-            env.svc.add_song('pl-1', 'c1')
-        assert caught.value.status == 502
-        assert caught.value.code == 'append_failed'
-        assert 'Navidrome did not accept the song' in caught.value.message
-        assert calls.add_calls == [('pl-1', ['c1'])]
 
     @pytest.mark.parametrize(
-        'backend',
+        'server_id, provider',
         [
-            None,
-            SimpleNamespace(),
-            SimpleNamespace(_add_to_playlist=None),
-            SimpleNamespace(_add_to_playlist='not callable'),
+            ('srv-home', 'navidrome'),
+            ('srv-jf', 'jellyfin'),
+            ('srv-emby', 'emby'),
+            ('srv-plex', 'plex'),
         ],
-        ids=['backend-none', 'no-helper', 'helper-none', 'helper-not-callable'],
     )
-    def test_missing_navidrome_append_helper_is_reported_without_replacing(self, env, backend):
-        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'], add_available=False)
-        env.monkeypatch.setattr(service, 'navidrome_backend', backend)
+    def test_append_exception_is_reported(self, env, server_id, provider):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _install_backend(env, provider, calls, exc=RuntimeError('socket closed'))
         with pytest.raises(ServiceError) as caught:
-            env.svc.add_song('pl-1', 'c1')
+            env.svc.add_song('pl-1', 'c1', server_id=server_id)
+        assert caught.value.status == 502
+        assert caught.value.code == 'append_failed'
+        assert caught.value.message == _APPEND_ERROR_MESSAGE
+        assert 'socket closed' not in caught.value.message
+        assert len(_append_calls_for(calls, provider)) == 1
+        assert calls.track_reads == ['pl-1']
+
+    @pytest.mark.parametrize(
+        'server_id, provider',
+        [
+            ('srv-home', 'navidrome'),
+            ('srv-jf', 'jellyfin'),
+            ('srv-emby', 'emby'),
+            ('srv-plex', 'plex'),
+        ],
+    )
+    def test_append_helper_not_implemented_is_reported_as_append_failed(
+        self, env, server_id, provider
+    ):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _install_backend(env, provider, calls, exc=NotImplementedError('not supported'))
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id=server_id)
+        assert caught.value.status == 502
+        assert caught.value.code == 'append_failed'
+        assert caught.value.message == _APPEND_ERROR_MESSAGE
+        assert len(_append_calls_for(calls, provider)) == 1
+        assert calls.track_reads == ['pl-1']
+
+    @pytest.mark.parametrize(
+        'server_id, provider, label',
+        [
+            ('srv-home', 'navidrome', 'Navidrome'),
+            ('srv-jf', 'jellyfin', 'Jellyfin'),
+            ('srv-emby', 'emby', 'Emby'),
+            ('srv-plex', 'plex', 'Plex'),
+        ],
+    )
+    def test_missing_backend_module_is_reported_without_replacing(
+        self, env, server_id, provider, label
+    ):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        env.monkeypatch.setattr(service, f'{provider}_backend', None)
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id=server_id)
         assert caught.value.status == 501
         assert caught.value.code == 'append_unsupported'
-        assert 'Navidrome playlist update helper' in caught.value.message
+        assert caught.value.message == _append_unsupported_message(label)
         assert calls.track_reads == ['pl-1']
-        assert calls.add_calls == []
+        assert _append_calls_for(calls, provider) == []
+
+    @pytest.mark.parametrize(
+        'provider, helper_name',
+        [
+            (provider, helper_name)
+            for provider in _PROVIDERS
+            for helper_name in _REQUIRED_HELPERS[provider]
+        ],
+    )
+    def test_missing_required_helper_is_reported_without_replacing(
+        self, env, provider, helper_name
+    ):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        backend = _backend_with_helpers(provider, calls, missing=(helper_name,))
+        env.monkeypatch.setattr(service, f'{provider}_backend', backend)
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id=_PROVIDER_SERVERS[provider])
+
+        assert caught.value.status == 501
+        assert caught.value.code == 'append_unsupported'
+        assert caught.value.message == _append_unsupported_message(_PROVIDER_LABELS[provider])
+        assert calls.track_reads == ['pl-1']
+        assert _append_calls_for(calls, provider) == []
+
+    @pytest.mark.parametrize('bad_value', [None, 'not callable'], ids=['none', 'not-callable'])
+    @pytest.mark.parametrize(
+        'provider, helper_name',
+        [
+            (provider, helper_name)
+            for provider in _PROVIDERS
+            for helper_name in _REQUIRED_HELPERS[provider]
+        ],
+    )
+    def test_non_callable_required_helper_is_reported_without_replacing(
+        self, env, provider, helper_name, bad_value
+    ):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        backend = _backend_with_helpers(
+            provider,
+            calls,
+            non_callable=(helper_name,),
+            non_callable_value=bad_value,
+        )
+        env.monkeypatch.setattr(service, f'{provider}_backend', backend)
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id=_PROVIDER_SERVERS[provider])
+
+        assert caught.value.status == 501
+        assert caught.value.code == 'append_unsupported'
+        assert caught.value.message == _append_unsupported_message(_PROVIDER_LABELS[provider])
+        assert calls.track_reads == ['pl-1']
+        assert _append_calls_for(calls, provider) == []
+
+    @pytest.mark.parametrize(
+        'user_id, headers',
+        [
+            (None, {'X-Emby-Token': 'emby-token'}),
+            ('', {'X-Emby-Token': 'emby-token'}),
+            ('emby-user-1', None),
+            ('emby-user-1', {}),
+            ('emby-user-1', {'X-Emby-Token': ''}),
+            ('emby-user-1', {'X-Emby-Token': None}),
+            ('emby-user-1', {'Other': 'value'}),
+        ],
+        ids=[
+            'no-user-id',
+            'empty-user-id',
+            'no-headers',
+            'empty-headers',
+            'empty-token',
+            'none-token',
+            'other-header',
+        ],
+    )
+    def test_emby_missing_credentials_fail_without_calling_append_helper(
+        self, env, user_id, headers
+    ):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _install_backend(env, 'emby', calls, user_id=user_id, headers=headers)
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id='srv-emby')
+
+        assert caught.value.status == 502
+        assert caught.value.code == 'append_failed'
+        assert caught.value.message == _APPEND_ERROR_MESSAGE
+        assert calls.emby_calls == []
+        assert calls.track_reads == ['pl-1']
+        assert calls.emby_user_id_calls == [True]
+        assert calls.emby_headers_calls == [True]
+
+    @pytest.mark.parametrize('machine_id', [None, ''], ids=['none', 'empty'])
+    def test_plex_missing_machine_identifier_fails_without_calling_append_helper(
+        self, env, machine_id
+    ):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _install_backend(env, 'plex', calls, machine_id=machine_id)
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id='srv-plex')
+
+        assert caught.value.status == 502
+        assert caught.value.code == 'append_failed'
+        assert caught.value.message == _APPEND_ERROR_MESSAGE
+        assert calls.plex_calls == []
+        assert calls.track_reads == ['pl-1']
+        assert calls.plex_machine_calls == [True]
+
+    def test_plex_machine_identifier_exception_fails_without_calling_append_helper(self, env):
+        calls = _providers(env, playlists=[_playlist(count=1)], tracks=['p1'])
+        _install_backend(
+            env, 'plex', calls, machine_exc=RuntimeError('identity endpoint unavailable')
+        )
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc.add_song('pl-1', 'c1', server_id='srv-plex')
+
+        assert caught.value.status == 502
+        assert caught.value.code == 'append_failed'
+        assert caught.value.message == _APPEND_ERROR_MESSAGE
+        assert 'identity endpoint unavailable' not in caught.value.message
+        assert calls.plex_calls == []
+        assert calls.track_reads == ['pl-1']
+        assert calls.plex_machine_calls == [True]
 
     def test_missing_playlist_is_reported_before_append(self, env):
         calls = _providers(env, playlists=[], tracks=[])
@@ -1046,12 +1532,78 @@ class TestAddToPlaylist:
         assert calls.add_calls == []
 
 
-class TestStockNavidromeBackend:
-    def test_service_uses_imported_stock_navidrome_backend_with_private_helper(self):
-        backend = service.navidrome_backend
-        assert backend is not None
-        assert backend.__name__ == 'tasks.mediaserver.navidrome'
-        assert callable(getattr(backend, '_add_to_playlist', None))
+class TestAppendTrackRouting:
+    @pytest.mark.parametrize(
+        'server_type, provider, expected_call',
+        [
+            ('navidrome', 'navidrome', ('pl-1', ['c1'])),
+            ('Jellyfin', 'jellyfin', ('pl-1', ['c1'])),
+            (
+                ' emby ',
+                'emby',
+                ('pl-1', ['c1'], 'emby-user-1', {'X-Emby-Token': 'emby-token'}),
+            ),
+            ('Plex', 'plex', ('pl-1', ['c1'], 'plex-machine-1')),
+        ],
+    )
+    def test_append_track_routes_known_server_types(
+        self, env, server_type, provider, expected_call
+    ):
+        calls = _providers(env, playlists=[], tracks=[])
+
+        result = env.svc._append_track(server_type, 'pl-1', 'c1')
+
+        assert result is True
+        assert _append_calls_for(calls, provider) == [expected_call]
+        assert [p for p in _PROVIDERS if _append_calls_for(calls, p)] == [provider]
+
+    @pytest.mark.parametrize('server_type', ['lyrion', 'Lyrion', ' LYRION '])
+    def test_append_track_rejects_lyrion_directly(self, env, server_type):
+        calls = _providers(env, playlists=[], tracks=[])
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc._append_track(server_type, 'pl-1', 'c1')
+
+        assert caught.value.status == 501
+        assert caught.value.code == 'append_unsupported'
+        assert caught.value.message == (
+            'Adding songs to a playlist is not supported for Lyrion. '
+            'Choose a Navidrome, Jellyfin, Emby or Plex server.'
+        )
+        assert [p for p in _PROVIDERS if _append_calls_for(calls, p)] == []
+
+    @pytest.mark.parametrize('server_type', ['subsonic', '', '   ', None])
+    def test_append_track_rejects_unknown_server_types(self, env, server_type):
+        calls = _providers(env, playlists=[], tracks=[])
+
+        with pytest.raises(ServiceError) as caught:
+            env.svc._append_track(server_type, 'pl-1', 'c1')
+
+        assert caught.value.status == 501
+        assert caught.value.code == 'append_unsupported'
+        assert caught.value.message == (
+            'Adding songs to a playlist is not supported for this music-server type.'
+        )
+        assert [p for p in _PROVIDERS if _append_calls_for(calls, p)] == []
+
+
+class TestStockBackends:
+    def test_service_imports_all_stock_backends_with_required_helpers(self):
+        from tasks.mediaserver import emby as emby_module
+        from tasks.mediaserver import jellyfin as jellyfin_module
+        from tasks.mediaserver import navidrome as navidrome_module
+        from tasks.mediaserver import plex as plex_module
+
+        assert service.navidrome_backend is navidrome_module
+        assert callable(getattr(navidrome_module, '_add_to_playlist', None))
+        assert service.jellyfin_backend is jellyfin_module
+        assert callable(getattr(jellyfin_module, '_add_items_to_playlist', None))
+        assert service.emby_backend is emby_module
+        for name in ('_add_items_to_playlist', '_emby_user_id', '_emby_headers_from_creds'):
+            assert callable(getattr(emby_module, name, None))
+        assert service.plex_backend is plex_module
+        for name in ('_machine_identifier', '_add_items'):
+            assert callable(getattr(plex_module, name, None))
 
 
 class TestRegister:

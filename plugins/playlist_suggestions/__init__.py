@@ -6,18 +6,18 @@
 # the terms of the GNU Affero General Public License v3.0. See the LICENSE file
 # in the project root or <https://github.com/NeptuneHub/AudioMuse-AI/blob/main/LICENSE>
 
-"""Playlist Suggestions plugin for Navidrome: pick a playlist, hear demos, append fitting songs.
+"""Playlist Suggestions plugin: pick a playlist, hear demos, append fitting songs.
 
 Main Features:
 * Serves the plugin page and its JSON API under /plugins/playlist_suggestions/.
-* Only supports Navidrome servers; playlists on Jellyfin, Emby, Plex or Lyrion
-  are not listed and those servers are rejected with a clear error.
-* Lists Navidrome playlists, blends a profile from the analysed songs already in
-  the chosen playlist and returns ranked new songs with their average similarity
-  to the rest of the playlist.
-* Appends a clicked song to the end of that playlist through Navidrome's own
-  playlist-update helper; repeated clicks are idempotent and existing songs are
-  never rewritten or reordered.
+* Supports Navidrome, Jellyfin, Emby and Plex servers. Lyrion is not supported;
+  its playlists are not listed and the server is rejected with a clear error.
+* Lists playlists, blends a profile from the analysed songs already in the
+  chosen playlist and returns ranked new songs with their average similarity to
+  the rest of the playlist.
+* Appends a clicked song to the end of that playlist through the selected
+  server's existing append helper; repeated clicks are idempotent and existing
+  songs are never rewritten or reordered.
 * Passes the core demo and audio-piece URLs to the page, so a click plays the
   song's neural demo when available (or a labelled opening preview otherwise).
 """
@@ -120,7 +120,7 @@ def _page_config(requested_server_id):
         'audioPlayUrl': _audio_play_base(),
         'demoUrl': _demo_url(),
         'serverId': selected['id'] if selected else None,
-        'serverName': selected['name'] if selected else 'your Navidrome server',
+        'serverName': selected['name'] if selected else 'your music server',
         'multiServer': len(servers) >= 2,
         'servers': servers,
         'neuralEnabled': bool(getattr(plugin_api.config, 'NEURAL_FINGERPRINT_ENABLED', False)),

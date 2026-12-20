@@ -58,6 +58,9 @@ const CORE_CONTRACT_FILES = [
   'templates/plugin_page.html',
   'static/server_selector.js',
   'tasks/mediaserver/navidrome.py',
+  'tasks/mediaserver/jellyfin.py',
+  'tasks/mediaserver/emby.py',
+  'tasks/mediaserver/plex.py',
 ];
 
 function sha256File(file) {
@@ -323,6 +326,102 @@ async function playRow(page, itemId) {
 
 async function addRow(page, itemId) {
   await page.click(`${rowSelector(itemId)} .psi-add`);
+}
+
+// Shared flow for the `providers` scenario: open the plugin on one of the
+// non-Navidrome provider servers via ?server=, confirm the server and its only
+// playlist are listed/selected, then press + on the first suggestion and check
+// that the append reached that provider's own fake backend and mutated only
+// that provider's in-memory playlist.
+async function runProviderFlow({
+  serverId, serverName, playlistId, playlistName, itemId, itemTitle, backend, screenshot,
+}) {
+  await hReset('providers');
+  const { page, diag } = await openPage();
+  await page.goto(`${HARNESS}${PLUGIN_PATH}?server=${encodeURIComponent(serverId)}`, { waitUntil: 'domcontentloaded' });
+  await waitReady(page);
+  await waitQueue(page, 'ready');
+  await waitRows(page, 5);
+  await waitOptions(page, 2);
+  await page.waitForTimeout(250);
+
+  const shell = await page.evaluate(() => ({
+    pillHidden: document.querySelector('#psi-server-pill').hidden,
+    pillName: document.querySelector('#psi-server-name').textContent.trim(),
+    options: Array.from(document.querySelector('#psi-playlist-select').options).map((o) => ({ value: o.value, text: o.textContent })),
+  }));
+  assert.equal(shell.pillHidden, false, `${serverName} pill should be visible`);
+  assert.equal(shell.pillName, serverName);
+  assert.deepEqual(shell.options, [
+    { value: '', text: 'Choose a playlist...' },
+    { value: playlistId, text: playlistName },
+  ]);
+
+  const initial = await snapshotApp(page);
+  assert.equal(initial.serverId, serverId, 'the ?server= choice selects the provider server');
+  assert.equal(initial.queueState, 'ready');
+  assert.equal(initial.selected, playlistId, 'the only playlist on this server auto-selects');
+  assert.equal(initial.playlistId, playlistId);
+  assert.equal(initial.summaryHidden, false);
+  assert.equal(initial.summaryName, playlistName);
+  assert.equal(initial.statTracks, '6', 'the provider playlist starts with 6 analyzed seeds');
+  assert.equal(initial.statAnalyzed, '6');
+  assert.equal(initial.rowCount, 5, 'all 5 provider candidates are suggested');
+  assert.equal(initial.rowIds[0], itemId, 'the closest-fitting provider candidate ranks first');
+  const firstRow = await rowInfo(page, itemId);
+  assert.equal(firstRow.title, itemTitle);
+  assert.equal(firstRow.addState, 'idle');
+  assert.equal(firstRow.addDisabled, false);
+
+  let state = await hState();
+  assert.deepEqual(reqs(state, 'GET', '/api/playlists')[0].query, { server: serverId });
+  assert.deepEqual(reqs(state, 'GET', '/api/suggestions')[0].query, { playlist: playlistId, limit: '12', server: serverId });
+  assert.deepEqual(state.appends, [], 'listing and suggesting must not append');
+  assert.deepEqual(state.backend_calls, [], 'no provider append backend is called before +');
+
+  await addRow(page, itemId);
+  await waitRowAdd(page, itemId, 'added');
+  await page.waitForTimeout(400);
+
+  const added = await snapshotApp(page);
+  assert.equal(added.playState, 'idle', 'adding must not start playback');
+  assert.equal(added.playerHidden, true);
+  assert.equal(added.statTracks, '7', 'the track count increments after the provider append');
+  assert.equal(added.statAnalyzed, '6', 'the analyzed count does not change until refresh');
+  const addedRow = await rowInfo(page, itemId);
+  assert.equal(addedRow.addState, 'added');
+  assert.ok(addedRow.className.includes('is-added'));
+  assert.equal(addedRow.addDisabled, true);
+  assert.equal(addedRow.flagHidden, false);
+  assert.equal(addedRow.flagText, 'Added');
+  const successToast = added.toasts.find((t) => t.kind === 'success');
+  assert.ok(successToast, 'success toast expected');
+  assert.ok(successToast.text.includes(`Added “${itemTitle}” to “${playlistName}”`), `toast: ${successToast.text}`);
+  await shot(page, screenshot);
+
+  state = await hState();
+  const adds = reqs(state, 'POST', '/api/add');
+  assert.equal(adds.length, 1);
+  assert.deepEqual(adds[0].json, { playlist_id: playlistId, item_id: itemId, server: serverId });
+  assert.deepEqual(state.appends, [{ server: serverId, playlist_id: playlistId, item_ids: [itemId] }]);
+  assert.deepEqual(state.backend_calls, [{ backend, playlist_id: playlistId, item_ids: [itemId] }], `append should be routed through the ${backend} backend stub`);
+  const tracks = state.playlists[serverId].find((p) => p.id === playlistId).track_ids;
+  assert.equal(tracks.length, 7, `${serverId} playlist should be mutated in memory`);
+  assert.ok(tracks.includes(itemId), `${serverId} playlist should contain the appended provider song id`);
+  assert.equal(reqs(state, 'POST', '/api/demo').length, 0, '+ must not trigger a demo lookup');
+  assert.equal(reqs(state, 'GET', '/api/recording_search/play/').length, 0, '+ must not request audio');
+  const untouched = {
+    'pl-focus': ['srv-home', 42],
+    'pl-jellyfin': ['srv-jellyfin', 6],
+    'pl-emby': ['srv-emby', 6],
+    'pl-plex': ['srv-plex', 6],
+  };
+  for (const [otherPlaylistId, [otherServerId, count]] of Object.entries(untouched)) {
+    if (otherPlaylistId === playlistId) continue;
+    const other = state.playlists[otherServerId].find((p) => p.id === otherPlaylistId);
+    assert.equal(other.track_ids.length, count, `${otherPlaylistId} on ${otherServerId} must stay untouched`);
+  }
+  assertClean(diag);
 }
 
 async function snapshotApp(page) {
@@ -2716,6 +2815,83 @@ test('40 show more while playing: appended rows keep the playing row and playbac
   state = await hState();
   assert.deepEqual(state.demo_calls.map((call) => call.item_ids[0]), ['nav-1001', 'nav-1020']);
   assertClean(diag);
+});
+
+test('41 providers: Jellyfin server lists its playlist, suggests and + appends through the Jellyfin backend', async () => {
+  await runProviderFlow({
+    serverId: 'srv-jellyfin',
+    serverName: 'Cinema Jellyfin',
+    playlistId: 'pl-jellyfin',
+    playlistName: 'Cinema Favourites',
+    itemId: 'jf-3001',
+    itemTitle: 'Cinema Lights',
+    backend: 'jellyfin',
+    screenshot: 'provider-01-jellyfin-added.png',
+  });
+});
+
+test('42 providers: Emby server lists its playlist, suggests and + appends through the Emby backend', async () => {
+  await runProviderFlow({
+    serverId: 'srv-emby',
+    serverName: 'Studio Emby',
+    playlistId: 'pl-emby',
+    playlistName: 'Studio Sessions',
+    itemId: 'em-4001',
+    itemTitle: 'Studio Floor',
+    backend: 'emby',
+    screenshot: 'provider-02-emby-added.png',
+  });
+});
+
+test('43 providers: Plex server lists its playlist, suggests and + appends through the Plex backend; Lyrion is rejected', async () => {
+  await runProviderFlow({
+    serverId: 'srv-plex',
+    serverName: 'Attic Plex',
+    playlistId: 'pl-plex',
+    playlistName: 'Attic After Hours',
+    itemId: 'px-5001',
+    itemTitle: 'Attic Static',
+    backend: 'plex',
+    screenshot: 'provider-03-plex-added.png',
+  });
+
+  // The `providers` scenario also has an unsupported Lyrion row. The plugin API
+  // must reject an explicit Lyrion selection with 400 unsupported_server.
+  const rejected = await fetch(`${HARNESS}${PLUGIN_PATH}api/playlists?server=srv-lyrion`);
+  assert.equal(rejected.status, 400, 'explicit Lyrion selection must be rejected');
+  const rejection = await rejected.json();
+  assert.equal(rejection.code, 'unsupported_server');
+  assert.ok(String(rejection.error).includes('Lyrion is not supported'), `error: ${rejection.error}`);
+
+  // And the page opened with ?server=srv-lyrion must not show or query Lyrion:
+  // it falls back to the default supported server (Living Room, srv-home).
+  const requestsBeforeFallback = (await hState()).requests.length;
+  const fallback = await openPage();
+  await fallback.page.goto(`${HARNESS}${PLUGIN_PATH}?server=srv-lyrion`, { waitUntil: 'domcontentloaded' });
+  await waitReady(fallback.page);
+  await waitOptions(fallback.page, 5);
+  await fallback.page.waitForTimeout(250);
+  const info = await fallback.page.evaluate(() => ({
+    pillHidden: document.querySelector('#psi-server-pill').hidden,
+    pillName: document.querySelector('#psi-server-name').textContent.trim(),
+    appServerId: document.querySelector('#psi-app').dataset.serverId,
+    options: Array.from(document.querySelector('#psi-playlist-select').options).map((o) => ({ value: o.value, text: o.textContent })),
+    stored: localStorage.getItem('audiomuse_selected_server'),
+  }));
+  assert.equal(info.pillHidden, false);
+  assert.equal(info.pillName, 'Living Room', 'unsupported Lyrion falls back to the default supported server');
+  assert.equal(info.appServerId, 'srv-home');
+  assert.equal(info.options.length, 5, 'only the default Navidrome playlists are listed, never Lyrion');
+  assert.equal(info.options.some((o) => o.text.includes('Lyrion')), false);
+  assert.equal(info.stored, null);
+  const fallbackState = await hState();
+  const fallbackPlaylistCalls = reqs(fallbackState, 'GET', '/api/playlists');
+  assert.deepEqual(fallbackPlaylistCalls[fallbackPlaylistCalls.length - 1].query, { server: 'srv-home' });
+  const fallbackPageRequests = fallbackState.requests.slice(requestsBeforeFallback);
+  const fallbackApiRequests = fallbackPageRequests.filter((r) => r.path.includes('/plugins/playlist_suggestions/api/'));
+  assert.equal(fallbackApiRequests.some((r) => JSON.stringify(r).includes('srv-lyrion')), false, 'the fallback page must not query the plugin API with srv-lyrion');
+  assert.deepEqual(fallbackApiRequests.map((r) => r.query), [{ server: 'srv-home' }]);
+  assertClean(fallback.diag);
 });
 
 // ---------------------------------------------------------------------------

@@ -1,18 +1,21 @@
-"""Dev preview / QA harness for the Navidrome-only Playlist Suggestions plugin.
+"""Dev preview / QA harness for the patchless Playlist Suggestions plugin.
 
 Serves the REAL plugin code (blueprint, routes, service, recommender) on top of
 the REAL page shell from a STOCK AudioMuse-AI checkout (plugin_page.html ->
 includes/layout.html + style.css / menu.css / server_selector.js) on a local
-port, with only the heavy backend edges replaced by in-memory fakes:
+port, with only the heavy backend edges replaced by in-memory fakes. The plugin
+supports Navidrome, Jellyfin, Emby and Plex; Lyrion is not supported.
 
 * plugin.api.list_servers / use_server       -> scenario servers + contextvar
 * plugin.api.get_tracks_by_ids               -> mock catalogue rows
 * plugin.api.get_db                          -> fake cursor serving embeddings
 * tasks.mediaserver.get_all_playlists /
   get_playlist_track_ids                      -> in-memory playlists
-* tasks.mediaserver.navidrome._add_to_playlist -> in-memory append
-  (service.navidrome_backend points at this stub; stock core has no public
-  append API)
+* tasks.mediaserver.<type> append helpers    -> in-memory append, routed by
+  provider type through the four backend module variables on ``service``:
+  navidrome ``_add_to_playlist``, jellyfin ``_add_items_to_playlist``,
+  emby ``_emby_user_id`` / ``_emby_headers_from_creds`` /
+  ``_add_items_to_playlist``, plex ``_machine_identifier`` / ``_add_items``.
 * tasks.mediaserver.registry.*               -> identity id translation
 * tasks.ivf_manager                          -> no index neighbors (scan fallback)
 * app_server_context.resolve_request_server_id -> scenario server resolution
@@ -21,7 +24,8 @@ The plugin only calls APIs that exist in stock AudioMuse-AI v3.8.4 (and v3.8.3):
 plugin.api.render_page(body, title=None,
 active='plugins'), plugin.api.list_servers/use_server/get_tracks_by_ids/get_db/
 config, tasks.mediaserver.get_all_playlists/get_playlist_track_ids, the stock
-Navidrome backend module and the stock page templates/static assets.
+Navidrome/Jellyfin/Emby/Plex backend modules and the stock page
+templates/static assets.
 
 Core routes the plugin page talks to are stubbed by the harness itself:
   POST /api/demo                         (timings, null, invalid, 503, 500)
@@ -164,6 +168,7 @@ STATE = {
     'playlists': {},
     'requests': [],
     'appends': [],
+    'backend_calls': [],
     'demo_calls': [],
     'counters': {},
     'errors': [],
@@ -196,6 +201,7 @@ def _reset_state(scenario):
         STATE['playlists'] = playlists
         STATE['requests'] = []
         STATE['appends'] = []
+        STATE['backend_calls'] = []
         STATE['demo_calls'] = []
         STATE['counters'] = {
             'demo': 0,
@@ -402,12 +408,20 @@ def _get_playlist_track_ids(playlist_id):
 
 
 # Stock AudioMuse-AI has no public playlist-append API. The plugin appends
-# through the stock Navidrome backend's private ``_add_to_playlist`` helper;
-# this stub mirrors that signature and its truthy/falsy return value.
-def _navidrome_add_to_playlist(playlist_id, item_ids, user_creds=None):
+# through each stock provider backend's private helper (see service.py); the
+# stubs below mirror those helper signatures and their truthy/falsy return
+# values. Every successful or attempted provider append is recorded in
+# STATE['appends'] as {server, playlist_id, item_ids} and, with the provider
+# backend that handled it, in STATE['backend_calls'].
+def _append_via_backend(backend, playlist_id, item_ids):
     server_id = _bound_server()
     scenario = _scenario()
     with _lock:
+        STATE['backend_calls'].append({
+            'backend': backend,
+            'playlist_id': playlist_id,
+            'item_ids': list(item_ids),
+        })
         STATE['appends'].append({
             'server': server_id,
             'playlist_id': playlist_id,
@@ -425,6 +439,38 @@ def _navidrome_add_to_playlist(playlist_id, item_ids, user_creds=None):
             if item_id not in entry['track_ids']:
                 entry['track_ids'].append(item_id)
     return True
+
+
+def _navidrome_add_to_playlist(playlist_id, item_ids, user_creds=None):
+    return _append_via_backend('navidrome', playlist_id, item_ids)
+
+
+def _jellyfin_add_items_to_playlist(playlist_id, item_ids):
+    return _append_via_backend('jellyfin', playlist_id, item_ids)
+
+
+def _emby_user_id(user_creds=None):
+    return 'mock-emby-user'
+
+
+def _emby_headers_from_creds(user_creds=None):
+    return {'X-Emby-Token': 'mock-emby-token'}
+
+
+def _emby_add_items_to_playlist(playlist_id, item_ids, user_id, headers):
+    if not user_id or not (headers or {}).get('X-Emby-Token'):
+        return False
+    return _append_via_backend('emby', playlist_id, item_ids)
+
+
+def _plex_machine_identifier(user_creds=None):
+    return 'mock-plex-machine-id'
+
+
+def _plex_add_items(playlist_id, item_ids, machine_id, user_creds=None):
+    if not machine_id:
+        return False
+    return _append_via_backend('plex', playlist_id, item_ids)
 
 
 class _RegistryStub:
@@ -457,6 +503,29 @@ class _NavidromeStub:
     first, then the harness overrides ``service.navidrome_backend``."""
 
     _add_to_playlist = staticmethod(_navidrome_add_to_playlist)
+
+
+class _JellyfinStub:
+    """Stands in for ``tasks.mediaserver.jellyfin`` on ``service.jellyfin_backend``."""
+
+    _add_items_to_playlist = staticmethod(_jellyfin_add_items_to_playlist)
+
+
+class _EmbyStub:
+    """Stands in for ``tasks.mediaserver.emby`` on ``service.emby_backend``;
+    exposes the credential helpers the stock service adapter expects."""
+
+    _emby_user_id = staticmethod(_emby_user_id)
+    _emby_headers_from_creds = staticmethod(_emby_headers_from_creds)
+    _add_items_to_playlist = staticmethod(_emby_add_items_to_playlist)
+
+
+class _PlexStub:
+    """Stands in for ``tasks.mediaserver.plex`` on ``service.plex_backend``;
+    exposes the stable machine identifier plus the append helper."""
+
+    _machine_identifier = staticmethod(_plex_machine_identifier)
+    _add_items = staticmethod(_plex_add_items)
 
 
 class _ServerContextStub:
@@ -528,9 +597,13 @@ def load_real_plugin():
     plugin_api.get_db = lambda: _FakeDb()
 
     service.mediaserver = _MediaServerStub()
-    # The real tasks.mediaserver.navidrome module was imported by service at
-    # import time; replace the backend it calls with the in-memory stub.
+    # The real stock tasks.mediaserver.{navidrome,jellyfin,emby,plex} modules
+    # were imported by service at import time (a missing one is None on service);
+    # replace every append backend it routes to with an in-memory stub.
     service.navidrome_backend = _NavidromeStub()
+    service.jellyfin_backend = _JellyfinStub()
+    service.emby_backend = _EmbyStub()
+    service.plex_backend = _PlexStub()
     service.registry = _RegistryStub()
     mod.app_server_context = _ServerContextStub()
 
@@ -789,6 +862,7 @@ def build_app(core_root=None):
                 'playlists': STATE['playlists'],
                 'requests': STATE['requests'],
                 'appends': STATE['appends'],
+                'backend_calls': STATE['backend_calls'],
                 'demo_calls': STATE['demo_calls'],
                 'counters': STATE['counters'],
                 'errors': STATE['errors'],
@@ -885,9 +959,12 @@ def main(argv=None):
     print(f'[psi-harness] core static: {core_root / "static"}')
     print(f'[psi-harness] real plugin loaded: audiomuse_plugins.{PLUGIN_ID}')
     print(
-        '[psi-harness] tasks stubs: mediaserver.get_all_playlists/get_playlist_track_ids, '
-        'mediaserver.navidrome._add_to_playlist (via service.navidrome_backend), '
-        'mediaserver.registry.{canonical_input_ids,translate_ids,availability_sql}, '
+        '[psi-harness] tasks stubs: mediaserver.get_all_playlists/get_playlist_track_ids; '
+        'append backends via service.*_backend: navidrome._add_to_playlist, '
+        'jellyfin._add_items_to_playlist, emby._add_items_to_playlist '
+        '(+ _emby_user_id/_emby_headers_from_creds), '
+        'plex._add_items (+ _machine_identifier); '
+        'mediaserver.registry.{canonical_input_ids,translate_ids,availability_sql}; '
         'ivf_manager.find_nearest_neighbors_by_vector'
     )
     print(f'[psi-harness] scenario: {_scenario()}')

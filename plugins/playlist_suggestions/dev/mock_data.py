@@ -173,6 +173,65 @@ OFFICE_CANDIDATES = [
     ('off-2006', 'Elevator Jazz', 'The Button Pushers', 'Going Up', 94, 0.39, 'Bb', 'major'),
 ]
 
+# The `providers` scenario adds one Jellyfin, Emby and Plex server (supported,
+# each with a single playlist) plus a Lyrion row (unsupported). Existing
+# scenarios keep using only the two Navidrome servers in SERVERS.
+JELLYFIN = 'srv-jellyfin'
+EMBY = 'srv-emby'
+PLEX = 'srv-plex'
+LYRION = 'srv-lyrion'
+
+PROVIDER_SERVERS = [
+    {
+        'server_id': JELLYFIN,
+        'name': 'Cinema Jellyfin',
+        'server_type': 'jellyfin',
+        'is_default': False,
+    },
+    {
+        'server_id': EMBY,
+        'name': 'Studio Emby',
+        'server_type': 'emby',
+        'is_default': False,
+    },
+    {
+        'server_id': PLEX,
+        'name': 'Attic Plex',
+        'server_type': 'plex',
+        'is_default': False,
+    },
+    {
+        'server_id': LYRION,
+        'name': 'Old Lyrion',
+        'server_type': 'lyrion',
+        'is_default': False,
+    },
+]
+
+JELLYFIN_CANDIDATES = [
+    ('jf-3001', 'Cinema Lights', 'The Projectionists', 'Reel One', 110, 0.70, 'C', 'major'),
+    ('jf-3002', 'Matinee Morning', 'The Projectionists', 'Reel One', 104, 0.62, 'G', 'major'),
+    ('jf-3003', 'Popcorn Overture', 'Marquee Ensemble', 'Showtime', 118, 0.80, 'D', 'minor'),
+    ('jf-3004', 'Final Act', 'The Projectionists', 'Reel Two', 96, 0.52, 'A', 'minor'),
+    ('jf-3005', 'Curtain Call', 'Marquee Ensemble', 'Showtime', 122, 0.86, 'E', 'major'),
+]
+
+EMBY_CANDIDATES = [
+    ('em-4001', 'Studio Floor', 'The Session Players', 'Take One', 108, 0.66, 'D', 'major'),
+    ('em-4002', 'Soundcheck Sunday', 'The Session Players', 'Take One', 100, 0.58, 'G', 'major'),
+    ('em-4003', 'Control Room Glow', 'Fader Collective', 'Mixing Desk', 116, 0.74, 'A', 'minor'),
+    ('em-4004', 'B-Side Bloom', 'The Session Players', 'Take Two', 92, 0.48, 'C', 'major'),
+    ('em-4005', 'Mastering Suite', 'Fader Collective', 'Mixing Desk', 124, 0.84, 'F', 'major'),
+]
+
+PLEX_CANDIDATES = [
+    ('px-5001', 'Attic Static', 'The Rooftop Society', 'Top Floor', 106, 0.64, 'E', 'minor'),
+    ('px-5002', 'Dusty Turntable', 'The Rooftop Society', 'Top Floor', 98, 0.56, 'A', 'major'),
+    ('px-5003', 'Velvet Rope Radio', 'Candlelight Club', 'After Dark', 120, 0.78, 'D', 'minor'),
+    ('px-5004', 'Last Record Home', 'The Rooftop Society', 'Top Floor', 88, 0.44, 'G', 'major'),
+    ('px-5005', 'Neon Basement', 'Candlelight Club', 'After Dark', 126, 0.88, 'Bb', 'major'),
+]
+
 LONG_ARTIST_SUFFIX = (
     ' featuring The Extremely Long Named Choir of the Greater Metropolitan Area and '
     'Friends of the Late Night Session'
@@ -235,8 +294,12 @@ def build_dataset(scenario='normal'):
       demo_invalid: set of item ids whose demo lookup answers end <= start
       multi_server: bool
     """
-    multi = scenario != 'single_server'
-    servers = [dict(row) for row in (SERVERS if multi else SERVERS[:1])]
+    if scenario == 'providers':
+        multi = True
+        servers = [dict(SERVERS[0])] + [dict(row) for row in PROVIDER_SERVERS]
+    else:
+        multi = scenario != 'single_server'
+        servers = [dict(row) for row in (SERVERS if multi else SERVERS[:1])]
 
     catalogue = {}
     candidates = {HOME: [], OFFICE: []}
@@ -260,6 +323,17 @@ def build_dataset(scenario='normal'):
     for row in home_seeds + home_unanalysed + roadtrip + office_seeds:
         catalogue[row['item_id']] = row
 
+    provider_playlists = {}
+    if scenario == 'providers':
+        provider_seeds = {
+            JELLYFIN: _seed_rows('jf-s', 6, -0.08, 0.08, 'Cinema Loop', 'The Cinema Collective'),
+            EMBY: _seed_rows('em-s', 6, -0.08, 0.08, 'Studio Loop', 'The Studio Collective'),
+            PLEX: _seed_rows('px-s', 6, -0.08, 0.08, 'Attic Loop', 'The Attic Collective'),
+        }
+        for rows in provider_seeds.values():
+            for row in rows:
+                catalogue[row['item_id']] = row
+
     # ---- candidates ----------------------------------------------------
     home_specs = list(HOME_CANDIDATES)
     if scenario == 'xss':
@@ -281,6 +355,37 @@ def build_dataset(scenario='normal'):
         row = _row(item_id, title, artist, album, tempo, energy, key, scale, vector(angle))
         catalogue[item_id] = row
         candidates[OFFICE].append(item_id)
+
+    if scenario == 'providers':
+        for server_id, specs in (
+            (JELLYFIN, JELLYFIN_CANDIDATES),
+            (EMBY, EMBY_CANDIDATES),
+            (PLEX, PLEX_CANDIDATES),
+        ):
+            candidates[server_id] = []
+            for position, spec in enumerate(specs):
+                item_id, title, artist, album, tempo, energy, key, scale = spec
+                angle = 0.012 + position * 0.075
+                row = _row(item_id, title, artist, album, tempo, energy, key, scale, vector(angle))
+                catalogue[item_id] = row
+                candidates[server_id].append(item_id)
+        provider_playlists = {
+            JELLYFIN: [{
+                'id': 'pl-jellyfin',
+                'name': 'Cinema Favourites',
+                'track_ids': [row['item_id'] for row in provider_seeds[JELLYFIN]],
+            }],
+            EMBY: [{
+                'id': 'pl-emby',
+                'name': 'Studio Sessions',
+                'track_ids': [row['item_id'] for row in provider_seeds[EMBY]],
+            }],
+            PLEX: [{
+                'id': 'pl-plex',
+                'name': 'Attic After Hours',
+                'track_ids': [row['item_id'] for row in provider_seeds[PLEX]],
+            }],
+        }
 
     # ---- demo lookup special cases ------------------------------------
     demo_null.update({'nav-1007'})
@@ -327,6 +432,8 @@ def build_dataset(scenario='normal'):
                 playlist['name'] = '"><img src=x onerror="window.__psiXss=4"> Focus & Flow'
 
     playlists = {HOME: home_playlists, OFFICE: office_playlists}
+    if scenario == 'providers':
+        playlists = {HOME: home_playlists, **provider_playlists}
     allowed_servers = {row['server_id'] for row in servers}
     playlists = {sid: value for sid, value in playlists.items() if sid in allowed_servers}
     candidates = {sid: value for sid, value in candidates.items() if sid in allowed_servers}
@@ -345,6 +452,7 @@ def build_dataset(scenario='normal'):
 SCENARIOS = {
     'normal': 'two Navidrome servers, 4 playlists on the default one, 20 ranked songs, mix of demo availability',
     'single_server': 'only the default Navidrome server (no multi-server pill or controls)',
+    'providers': 'Navidrome default + Jellyfin, Emby and Plex servers (one playlist each) plus an unsupported Lyrion row',
     'single_playlist': 'one playlist on the default server (auto-select)',
     'neural_off': '/api/demo answers 503 (neural fingerprint disabled) -> opening preview',
     'demo_null': '/api/demo answers null times for every song -> opening preview',

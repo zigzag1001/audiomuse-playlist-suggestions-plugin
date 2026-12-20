@@ -6,22 +6,23 @@
 # the terms of the GNU Affero General Public License v3.0. See the LICENSE file
 # in the project root or <https://github.com/NeptuneHub/AudioMuse-AI/blob/main/LICENSE>
 
-"""Playlist Suggestions service layer for Navidrome: playlists, ranking, safe append.
+"""Playlist Suggestions service layer: playlists, ranking, safe append.
 
 Main Features:
-* Only accepts Navidrome servers. Other media-server types (Jellyfin, Emby,
-  Plex, Lyrion) are rejected with a clear ``unsupported_server`` error.
-* Lists the Navidrome playlists of the selected server and normalises the
+* Supports Navidrome, Jellyfin, Emby and Plex servers. Lyrion (and any other
+  media-server type) is rejected with a clear ``unsupported_server`` error.
+* Lists the playlists of the selected server and normalises the
   provider-specific shapes into ``id``, ``name`` and an optional ``track_count``.
 * Builds a playlist profile from the analysed songs already in the playlist and
   ranks new songs by their average cosine similarity to every usable seed song.
 * Retrieves candidate pools from the core audio IVF index (scoped to the selected
   server) and falls back to a bounded, keyset-paged embedding scan when the index
   is unavailable or does not yield enough candidates.
-* Adds one song to the end of the chosen playlist through Navidrome's existing
-  ``updatePlaylist`` helper, checking for duplicates first so repeated clicks
-  never add the same song twice. It never clears, deletes or recreates the
-  playlist.
+* Adds one song to the end of the chosen playlist through the selected server's
+  existing append helper (Navidrome ``updatePlaylist``, Jellyfin/Emby playlist
+  ``Items`` endpoints, Plex playlist items), checking for duplicates first so
+  repeated clicks never add the same song twice. It never clears, deletes or
+  recreates the playlist.
 * Never writes to the database and never returns internal ``fp_`` ids: every
   recommendation and playlist id in a response is the selected server's own id.
 """
@@ -42,6 +43,21 @@ try:
 except Exception:  # pragma: no cover - only on a core without the Navidrome backend
     navidrome_backend = None
 
+try:
+    from tasks.mediaserver import jellyfin as jellyfin_backend
+except Exception:  # pragma: no cover - only on a core without the Jellyfin backend
+    jellyfin_backend = None
+
+try:
+    from tasks.mediaserver import emby as emby_backend
+except Exception:  # pragma: no cover - only on a core without the Emby backend
+    emby_backend = None
+
+try:
+    from tasks.mediaserver import plex as plex_backend
+except Exception:  # pragma: no cover - only on a core without the Plex backend
+    plex_backend = None
+
 logger = plugin_api.logger
 
 DEFAULT_LIMIT = 12
@@ -57,14 +73,15 @@ _EMBEDDING_SCAN_PAGE = 2000
 _EMBEDDING_SCAN_MAX_CANDIDATES = 1000
 _INDEX_POOL_MAX = 500
 
-SUPPORTED_SERVER_TYPE = 'navidrome'
-_NAVIDROME_REQUIRED_MESSAGE = (
-    'Playlist Suggestions requires a Navidrome music server. Add a Navidrome server '
-    'in Settings > Servers, then reload this page.'
+SUPPORTED_SERVER_TYPES = frozenset({'navidrome', 'jellyfin', 'emby', 'plex'})
+_SUPPORTED_SERVERS_LABEL = 'Navidrome, Jellyfin, Emby and Plex'
+_SUPPORTED_SERVER_REQUIRED_MESSAGE = (
+    f'Playlist Suggestions requires one of these music servers: {_SUPPORTED_SERVERS_LABEL}. '
+    'Add a supported server in Settings > Servers, then reload this page.'
 )
 _UNSUPPORTED_SERVER_MESSAGE = (
-    'Playlist Suggestions only supports Navidrome servers. Choose a Navidrome server '
-    'or add one in Settings > Servers.'
+    f'Playlist Suggestions only supports {_SUPPORTED_SERVERS_LABEL} servers. Lyrion is not '
+    'supported. Choose a supported server or add one in Settings > Servers.'
 )
 
 
@@ -172,12 +189,16 @@ def _all_server_rows():
     return [row for row in rows if isinstance(row, dict) and row.get('server_id')]
 
 
-def _is_navidrome(row):
-    return str(row.get('server_type') or '').strip().casefold() == SUPPORTED_SERVER_TYPE
+def _server_type(row):
+    return str(row.get('server_type') or '').strip().casefold()
+
+
+def _is_supported(row):
+    return _server_type(row) in SUPPORTED_SERVER_TYPES
 
 
 def _server_rows():
-    return [row for row in _all_server_rows() if _is_navidrome(row)]
+    return [row for row in _all_server_rows() if _is_supported(row)]
 
 
 def _selected_server(server_id):
@@ -189,7 +210,7 @@ def _selected_server(server_id):
                 str(row.get('server_id')) == wanted
                 or str(row.get('name') or '').casefold() == wanted.casefold()
             ):
-                if not _is_navidrome(row):
+                if not _is_supported(row):
                     raise ServiceError(_UNSUPPORTED_SERVER_MESSAGE, 400, 'unsupported_server')
                 return row
         raise ServiceError('The selected music server no longer exists.', 400, 'unknown_server')
@@ -198,7 +219,7 @@ def _selected_server(server_id):
             return row
     if rows:
         return rows[0]
-    raise ServiceError(_NAVIDROME_REQUIRED_MESSAGE, 400, 'navidrome_required')
+    raise ServiceError(_SUPPORTED_SERVER_REQUIRED_MESSAGE, 400, 'supported_server_required')
 
 
 def _public_server(server):
@@ -582,8 +603,21 @@ def suggest(playlist_id, limit=DEFAULT_LIMIT, server_id=None):
 
 def _append_error_message():
     return (
-        'Navidrome did not accept the song. Check that the playlist still exists and that '
-        'the configured Navidrome user may edit it, then try again.'
+        'The music server did not accept the song. Check that the playlist still exists and that '
+        'the configured server user may edit it, then try again.'
+    )
+
+
+def _append_unsupported_message(server_type):
+    label = {
+        'navidrome': 'Navidrome',
+        'jellyfin': 'Jellyfin',
+        'emby': 'Emby',
+        'plex': 'Plex',
+    }.get(server_type, server_type or 'music server')
+    return (
+        f'This AudioMuse-AI build does not provide the {label} playlist update helper '
+        'needed to add songs to an existing playlist.'
     )
 
 
@@ -594,18 +628,100 @@ def _append_to_navidrome(playlist_id, provider_song_id):
     ``_add_to_playlist`` helper (Subsonic ``updatePlaylist`` with
     ``songIdToAdd``); it does not expose a public append function. Calling the
     helper directly keeps the playlist id and existing entries and only adds
-    the song at the end. The caller has already checked for duplicates and
-    translated the catalogue id to Navidrome's own track id.
+    the song at the end.
     """
     add_to_playlist = getattr(navidrome_backend, '_add_to_playlist', None)
     if not callable(add_to_playlist):
+        raise ServiceError(_append_unsupported_message('navidrome'), 501, 'append_unsupported')
+    return add_to_playlist(playlist_id, [provider_song_id])
+
+
+def _append_to_jellyfin(playlist_id, provider_song_id):
+    """Append through stock Jellyfin's existing ``_add_items_to_playlist`` helper.
+
+    The helper POSTs to ``/Playlists/{id}/Items`` with the active server's
+    credentials and the provider song id. It only adds the item; it never
+    clears or recreates the playlist.
+    """
+    helper = getattr(jellyfin_backend, '_add_items_to_playlist', None)
+    if not callable(helper):
+        raise ServiceError(_append_unsupported_message('jellyfin'), 501, 'append_unsupported')
+    return helper(playlist_id, [provider_song_id])
+
+
+def _append_to_emby(playlist_id, provider_song_id):
+    """Append through stock Emby's existing ``_add_items_to_playlist`` helper.
+
+    The helper needs the Emby user id and auth headers, which the stock
+    credential helpers resolve from the active server context. It POSTs to
+    ``/emby/Playlists/{id}/Items`` and only adds the item.
+    """
+    helper = getattr(emby_backend, '_add_items_to_playlist', None)
+    user_id_fn = getattr(emby_backend, '_emby_user_id', None)
+    headers_fn = getattr(emby_backend, '_emby_headers_from_creds', None)
+    if not all(callable(fn) for fn in (helper, user_id_fn, headers_fn)):
+        raise ServiceError(_append_unsupported_message('emby'), 501, 'append_unsupported')
+    user_id = user_id_fn()
+    headers = headers_fn() or {}
+    if not user_id or not headers.get('X-Emby-Token'):
+        logger.error(
+            'Playlist Suggestions: Emby user id or token is missing for playlist %s', playlist_id
+        )
+        return False
+    return helper(playlist_id, [provider_song_id], user_id, headers)
+
+
+def _append_to_plex(playlist_id, provider_song_id):
+    """Append through stock Plex's existing ``_machine_identifier``/``_add_items`` helpers.
+
+    Plex adds playlist items with a PUT to ``/playlists/{id}/items`` using a
+    ``server://<machine identifier>/...`` metadata URI. It only adds the item
+    and leaves the rest of the playlist in place.
+    """
+    machine_fn = getattr(plex_backend, '_machine_identifier', None)
+    add_fn = getattr(plex_backend, '_add_items', None)
+    if not callable(machine_fn) or not callable(add_fn):
+        raise ServiceError(_append_unsupported_message('plex'), 501, 'append_unsupported')
+    try:
+        machine_id = machine_fn()
+    except Exception:
+        logger.exception(
+            'Playlist Suggestions: could not read the Plex server identity for playlist %s',
+            playlist_id,
+        )
+        return False
+    if not machine_id:
+        logger.error(
+            'Playlist Suggestions: Plex machine identifier is unavailable for playlist %s',
+            playlist_id,
+        )
+        return False
+    return add_fn(playlist_id, [provider_song_id], machine_id)
+
+
+def _append_track(server_type, playlist_id, provider_song_id):
+    """Route one provider song id to the allowed server's append helper."""
+    server_type = str(server_type or '').strip().casefold()
+    if server_type == 'navidrome':
+        return _append_to_navidrome(playlist_id, provider_song_id)
+    if server_type == 'jellyfin':
+        return _append_to_jellyfin(playlist_id, provider_song_id)
+    if server_type == 'emby':
+        return _append_to_emby(playlist_id, provider_song_id)
+    if server_type == 'plex':
+        return _append_to_plex(playlist_id, provider_song_id)
+    if server_type == 'lyrion':
         raise ServiceError(
-            'This AudioMuse-AI build does not provide the Navidrome playlist update helper '
-            'needed to add songs to an existing playlist.',
+            'Adding songs to a playlist is not supported for Lyrion. '
+            'Choose a Navidrome, Jellyfin, Emby or Plex server.',
             501,
             'append_unsupported',
         )
-    return add_to_playlist(playlist_id, [provider_song_id])
+    raise ServiceError(
+        'Adding songs to a playlist is not supported for this music-server type.',
+        501,
+        'append_unsupported',
+    )
 
 
 def add_song(playlist_id, item_id, server_id=None):
@@ -613,6 +729,7 @@ def add_song(playlist_id, item_id, server_id=None):
     item_id = _clean_id(item_id, 'Song id')
     server = _selected_server(server_id)
     target_server_id = server.get('server_id') if server else None
+    server_type = _server_type(server)
     with _server_scope(server):
         playlist = _raw_playlists_for(playlist_id)
         existing_provider_ids = _playlist_track_ids(playlist_id)
@@ -643,19 +760,21 @@ def add_song(playlist_id, item_id, server_id=None):
             )
         provider_song_id = str(available[canonical_id])
         try:
-            added = _append_to_navidrome(playlist_id, provider_song_id)
+            added = _append_track(server_type, playlist_id, provider_song_id)
         except ServiceError:
             raise
         except Exception as exc:
             logger.exception(
-                'Playlist Suggestions: appending %s to Navidrome playlist %s failed',
+                'Playlist Suggestions: appending %s to %s playlist %s failed',
                 item_id,
+                server_type,
                 playlist_id,
             )
             raise ServiceError(_append_error_message(), 502, 'append_failed') from exc
         if not added:
             logger.warning(
-                'Playlist Suggestions: Navidrome append returned failure for playlist %s',
+                'Playlist Suggestions: %s append returned failure for playlist %s',
+                server_type,
                 playlist_id,
             )
             raise ServiceError(_append_error_message(), 502, 'append_failed')
