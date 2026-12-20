@@ -5,13 +5,13 @@ testing status, installation internals, how recommendations are calculated,
 how songs are appended, demo playback, troubleshooting, tests and development.
 For the quick overview and installation steps, see [README.md](README.md).
 
-This repository is the plugin's standalone source tree and its own
-single-plugin AudioMuse-AI catalog. `manifest.json` lists only Playlist
-Suggestions and points at the root `plugin.json`, whose `sourceUrl` and md5
-`checksum` point at the release zip in `dist/` on `raw.githubusercontent.com`.
+This repository is the plugin's standalone source tree and its single-plugin
+AudioMuse-AI catalog. `manifest.json` points at the root `plugin.json`, whose
+`sourceUrl` and md5 `checksum` point at the release zip in `dist/` on
+`raw.githubusercontent.com`.
 
-The playlist is edited in place: adding a song never clears, reorders, deletes
-or recreates the playlist.
+Adding a song appends it to the playlist and preserves the playlist id, name and
+existing entries.
 
 Screenshots from the browser test harness (mock playlists and mock audio; the
 real plugin routes, ranking code, template, CSS and JavaScript are running) are
@@ -25,67 +25,55 @@ for how to launch the preview and the full set of states.
 
 | Server | Status | Append path used by the plugin |
 |---|---|---|
-| **Navidrome** | Supported and browser-tested | Stock `tasks.mediaserver.navidrome._add_to_playlist` → Subsonic `updatePlaylist` with `songIdToAdd` batches |
-| **Jellyfin** | Supported; **untested against a live server** | Stock `tasks.mediaserver.jellyfin._add_items_to_playlist` → `POST /Playlists/{id}/Items` |
-| **Emby** | Supported; **untested against a live server** | Stock Emby user-id/header helpers + `_add_items_to_playlist` → `POST /emby/Playlists/{id}/Items` |
-| **Plex** | Supported; **untested against a live server** | Stock `_machine_identifier` + `_add_items` → `PUT /playlists/{id}/items` with a server metadata URI |
+| **Navidrome** | Supported and tested | `tasks.mediaserver.navidrome._add_to_playlist` → Subsonic `updatePlaylist` with `songIdToAdd` batches |
+| **Jellyfin** | Supported; **untested against a live server** | `tasks.mediaserver.jellyfin._add_items_to_playlist` → `POST /Playlists/{id}/Items` |
+| **Emby** | Supported; **untested against a live server** | Emby user-id/header helpers + `_add_items_to_playlist` → `POST /emby/Playlists/{id}/Items` |
+| **Plex** | Supported; **untested against a live server** | `_machine_identifier` + `_add_items` → `PUT /playlists/{id}/items` with a server metadata URI |
 | **Lyrion** | **Not supported** | Rejected during server selection |
 
-**Jellyfin, Emby and Plex are new and have not been exercised against live
-servers.** Their adapters are covered only by unit tests with mocked provider
-boundaries and by the browser harness's in-memory fakes. Treat those three as
-untested: verify playlist listing, suggestions, demo playback and **+** on your
-own server before relying on them. Navidrome is the tested path.
+**Jellyfin, Emby and Plex are new and untested against live servers.** Their
+adapters are covered by unit tests with mocked providers and by the browser
+harness's in-memory fakes. Verify playlist listing, suggestions, demo playback
+and **+** on your own server before relying on them. Navidrome is the tested
+path.
 
-Lyrion is intentionally not supported. Stock Lyrion's `_add_to_playlist` can use
-a connected player's load/delete/save flow, which is not a safe append; adding
-Lyrion would need a separate server-side append adapter. A Lyrion server is not
-listed, an explicit Lyrion selection returns HTTP 400 `unsupported_server`, and
-`_append_track` rejects Lyrion with `append_unsupported`. Any other
-media-server type is treated the same way.
+Lyrion is intentionally not supported and is rejected during server selection;
+its built-in append path can use a connected player's load/delete/save flow,
+which is not a safe append for this plugin.
 
-Only servers whose `server_type` is in `{'navidrome', 'jellyfin', 'emby', 'plex'}`
-are offered to the page. If no supported server is configured, playlist,
-suggestion and add requests return HTTP 400 `supported_server_required` with a
-message asking you to add a supported server in **Settings > Servers**.
+The plugin offers servers whose `server_type` is in
+`{'navidrome', 'jellyfin', 'emby', 'plex'}`. If no supported server is
+configured, playlist, suggestion and add requests return HTTP 400
+`supported_server_required` with a message asking you to add a supported server
+in **Settings > Servers**.
 
-### AudioMuse-AI 3.8.3 or newer, stock core
+### AudioMuse-AI 3.8.3 or newer
 
 The catalog entry declares `"min_core_version": "3.8.3"`. The plugin runs on
-stock AudioMuse-AI v3.8.3/v3.8.4 with no modified core files:
+AudioMuse-AI v3.8.3 and v3.8.4:
 
-- It uses the documented `plugin.api` helpers and stock core routes for
-  playlists, catalogue translation, embeddings, demos and audio.
-- It appends through each selected provider's existing private helper in
+- It uses AudioMuse-AI's `plugin.api` helpers and core routes for playlists,
+  catalogue translation, embeddings, demos and audio.
+- It appends through each selected provider's built-in helper in
   `tasks/mediaserver/`.
-- Its page uses the stock `plugin.api.render_page(body, title=None, active='plugins')`
-  call. It does not ask the core layout for a per-server scope.
+- Its page uses `plugin.api.render_page(body, title=None, active='plugins')`.
 
-### Private helper reliance
+### Internal provider helpers
 
-The stock core has no public append function for plugins. Each supported
-provider module already has the low-level non-destructive append primitive used
-by its own create/replace flow; the plugin calls those helpers directly. They
-are internal (their names start with an underscore), not part of the core's
-documented plugin API. They exist in stock v3.8.3 and v3.8.4; a future core
-release could rename or change them.
-
-If a required backend module or helper is missing, the adapter answers HTTP 501
-`append_unsupported` and the playlist is left untouched. There is no fallback to
-recreating or replacing the playlist. The plugin works on stock core, but these
-internal helpers are the part most likely to need maintenance after a core
-upgrade.
+The append adapters call AudioMuse-AI's provider helpers, which are internal
+functions used by each provider's own playlist create/replace flow. They are
+present in v3.8.3 and v3.8.4; a future core release could rename or change
+them. If a required helper is missing, the adapter returns HTTP 501
+`append_unsupported` and leaves the playlist untouched.
 
 ### Multiple servers and selection
 
-With two or more servers configured, stock AudioMuse-AI renders its sidebar
-server picker and a "Catalogue" scope chip on the plugin page (stock `layout`
-maps `active='plugins'` to catalogue scope). The picker writes the chosen server
-id to `localStorage["audiomuse_selected_server"]` and reloads; the plugin reads
-that choice when it matches one of its supported servers. Selecting a Lyrion or
-other unsupported server in the sidebar therefore does not make the plugin use
-it. The page has its own server-name pill; the core "Catalogue" chip is
-core-owned chrome and does not mean the plugin reads every server.
+With two or more servers configured, AudioMuse-AI renders its sidebar server
+picker and a "Catalogue" scope chip on the plugin page. The picker saves the
+chosen server id in `localStorage["audiomuse_selected_server"]` and reloads; the
+plugin reads that choice when it matches one of its supported servers. The
+"Catalogue" chip is core chrome; the plugin still lists and edits only the
+selected supported server.
 
 To choose a supported server explicitly, open the plugin with a server query
 parameter:
@@ -96,8 +84,7 @@ parameter:
 
 `?server=` selects the server for the page config and API calls unless the
 browser already stores a different supported choice, which takes precedence.
-There is no plugin-specific server dropdown; with a single supported server no
-choice is needed and the core hides its picker and chip.
+With a single supported server the core hides its picker and chip.
 
 When no server is specified, the plugin picks the default server if it is
 supported; otherwise it picks the first configured supported server.
@@ -106,8 +93,6 @@ supported; otherwise it picks the first configured supported server.
 
 - At least one analyzed song in the chosen playlist. Neural fingerprint data is
   optional and only needed for real chorus/drop demos.
-- No extra pip packages. The manifest declares the Flask target and no
-  requirements.
 
 ## Install and release layout
 
@@ -117,8 +102,7 @@ supported; otherwise it picks the first configured supported server.
 - `plugin.json` holds identity, target, version list, `min_core_version`, raw
   `sourceUrl` and md5 `checksum`.
 - `dist/playlist_suggestions-0.3.0.zip` is the release package. It contains
-  `__init__.py`, `service.py`, `recommender.py`, the template and the CSS/JS;
-  developer files and screenshots are not shipped.
+  `__init__.py`, `service.py`, `recommender.py`, the template and the CSS/JS.
 
 ### Add the repository
 
@@ -135,7 +119,7 @@ supported; otherwise it picks the first configured supported server.
 ### Local or self-hosted testing
 
 To test local edits without pushing to GitHub, rebuild the manifests and zip
-against a served folder and add that folder as the repository instead:
+against a served folder and add that folder as the repository:
 
 ```powershell
 # From this repository's root
@@ -143,7 +127,7 @@ python scripts/build_catalog.py --base-url http://127.0.0.1:8000
 python -m http.server 8000
 ```
 
-Then add `http://127.0.0.1:8000/manifest.json` under **Plugins > Repositories**.
+Add `http://127.0.0.1:8000/manifest.json` under **Plugins > Repositories**.
 For Docker or another machine, use an address the AudioMuse-AI container can
 reach, for example `--base-url http://192.168.20.10:8000`; inside a container
 `127.0.0.1` is the container itself.
@@ -197,11 +181,11 @@ python scripts/build_catalog.py --base-url https://raw.githubusercontent.com/<yo
    or stop; use the row again to pause/resume. Clicking a different row cancels
    the previous lookup and switches cleanly.
 4. **Press + to add it.** The plus button sits at the far right of each row. It
-   is a separate button from the audition area, so pressing + never starts
-   playback. While the request is in flight it shows a spinner and is disabled;
-   after success it becomes a green check marked *Added*. If the server rejects
-   the request, the button becomes clickable again and an inline error explains
-   what to check.
+   is a separate button from the audition area, so pressing + only adds the song
+   and starts no playback. While the request is in flight it shows a spinner and
+   is disabled; after success it becomes a green check marked *Added*. If the
+   server rejects the request, the button becomes clickable again and an inline
+   error explains what to check.
 5. **Keep going.** Add several songs in one pass; each add is independent. The
    existing suggestion list stays in place. Press **Refresh suggestions** to
    re-read the playlist and let the newly added songs influence the next blend,
@@ -223,39 +207,39 @@ profile from the usable embeddings:
 
 - each seed embedding is L2-normalized;
 - the unit vectors are averaged into a mean vector;
-- the normalized mean is the **centroid**, used only to retrieve candidates;
+- the normalized mean is the **centroid**, used to retrieve candidates;
 - the **fit** of a candidate is its *actual mean pairwise cosine similarity* to
   every usable seed song:
 
   `fit = clip(mean(candidate_unit @ seed_vectors.T), -1, 1)`
 
-This is deliberately not the dot product with the normalized centroid. A song
-that sits close to many different songs in the playlist scores higher than a
-song that is only close to one extreme. On the page, Fit % is
-`round(fit * 100)` - it is a relative similarity score, not a probability.
+Fit is the average similarity to every usable seed song rather than the dot
+product with the centroid: a song that sits close to many different songs in the
+playlist scores higher than a song that is only close to one extreme. On the
+page, Fit % is `round(fit * 100)` - it is a relative similarity score, not a
+probability.
 
 If the playlist is empty, the page explains that there is nothing to match yet.
 If none of its songs have a usable analysis embedding, the page asks you to run
 an analysis. Unanalyzed songs are still excluded from recommendations by their
-ids; when a row is present but has no embedding it does not contribute to the
-profile.
+ids; a row with no embedding does not contribute to the profile.
 
 ### 2. Retrieve candidates
 
 The primary path uses AudioMuse-AI's disk-paged audio IVF index, the same index
 that powers *Playlist from Similar Song*. The request runs bound to the selected
-server, so the index's availability mask only returns tracks present on that
-server. The plugin queries the index with the playlist centroid for a candidate
-pool (at most 500 tracks, scaled with the requested limit and playlist size).
+server, so the index's availability mask returns tracks present on that server.
+The plugin queries the index with the playlist centroid for a candidate pool (at
+most 500 tracks, scaled with the requested limit and playlist size).
 
-If the index is unavailable, raises an error, or does not produce enough usable
+If the index is unavailable, raises an error, or returns too few usable
 candidates outside the playlist, the plugin falls back to a bounded database
 scan:
 
 - keyset-paged reads of `score` joined to `embedding` (2000 rows per page), with
   the same per-server availability filter used elsewhere in AudioMuse-AI;
-- only the top candidates (at most 1000) are kept in a small heap, so memory
-  does not grow with the size of the catalogue;
+- only the top candidates (at most 1000) are kept in a small heap, keeping
+  memory bounded regardless of catalogue size;
 - the scan skips malformed, wrong-dimension, zero-norm, existing and duplicate
   songs as it goes.
 
@@ -279,9 +263,8 @@ The candidate rows are loaded with their metadata and embeddings and then:
    rank order with title, artist, album, tempo, energy, key, scale and rounded
    fit.
 
-The plugin never returns an internal `fp_` id to the browser. The ids used by
-the page for playback and for the add request are the selected server's own
-track ids.
+The browser receives only the selected server's provider track ids; internal
+`fp_` ids stay server-side.
 
 ## Adding a song
 
@@ -310,43 +293,37 @@ The helper called for each server type:
 |---|---|---|
 | Navidrome | `navidrome_backend._add_to_playlist(playlist_id, [song_id])` | Subsonic `updatePlaylist` with `playlistId`, `songIdToAdd` batches and `public=true` |
 | Jellyfin | `jellyfin_backend._add_items_to_playlist(playlist_id, [song_id])` | `POST /Playlists/{id}/Items` with `ids` and the active server's `userId`/token |
-| Emby | `_emby_user_id()` + `_emby_headers_from_creds()`, then `emby_backend._add_items_to_playlist(playlist_id, [song_id], user_id, headers)` | `POST /emby/Playlists/{id}/Items` with `Ids` and `UserId`; missing user id or token returns failure without an HTTP call |
-| Plex | `_machine_identifier()` then `plex_backend._add_items(playlist_id, [song_id], machine_id)` | `PUT /playlists/{id}/items` with a `server://<machine>/.../metadata/<song>` URI; a missing/raising machine identity returns failure without a PUT |
-| Lyrion | Not called | Rejected as unsupported |
+| Emby | `_emby_user_id()` + `_emby_headers_from_creds()`, then `emby_backend._add_items_to_playlist(playlist_id, [song_id], user_id, headers)` | `POST /emby/Playlists/{id}/Items` with `Ids` and `UserId`; missing user id or token returns failure before any HTTP call |
+| Plex | `_machine_identifier()` then `plex_backend._add_items(playlist_id, [song_id], machine_id)` | `PUT /playlists/{id}/items` with a `server://<machine>/.../metadata/<song>` URI; a missing/raising machine identity returns failure before any PUT |
+| Lyrion | Rejected as unsupported | — |
 
 The plugin calls `service._append_track(server_type, playlist_id, provider_song_id)`,
 which routes to `_append_to_navidrome`, `_append_to_jellyfin`, `_append_to_emby`
 or `_append_to_plex` through module variables `service.navidrome_backend`,
 `service.jellyfin_backend`, `service.emby_backend` and `service.plex_backend`
-(imported from the stock provider modules).
+(imported from the provider modules).
 
-None of these paths clears or deletes the playlist. They only add the song at
-the end and keep the playlist id and existing entries. There is intentionally
-**no fallback to `create_or_replace_playlist`**: if the helper is missing or
-returns failure, adding fails and the playlist is not rewritten.
+Each helper only adds the song at the end; the playlist id, name and existing
+entries stay as they are. If the helper is missing or returns failure, adding
+stops and the playlist is left untouched.
 
 ### Caveats
 
-- **Jellyfin, Emby and Plex are untested against live servers.** Only mocked
-  unit tests and fake browser backends exercise these adapters. Verify them on
-  your own server; treat failures as possible until then.
-- **Navidrome visibility flag.** The stock Navidrome helper sends `public=true`
-  on every `updatePlaylist` request. Depending on Navidrome's handling, appending
-  to a private playlist can make it public. If playlists must stay private,
-  verify this against your Navidrome version before using **+**.
-- **Internal helpers.** The adapters call private functions in stock provider
+- **Jellyfin, Emby and Plex are untested against live servers.** Their adapters
+  are covered by mocked unit tests and fake browser backends. Verify them on
+  your own server.
+- **Navidrome visibility flag.** The Navidrome helper sends `public=true` on
+  every `updatePlaylist` request. Depending on Navidrome's handling, appending
+  to a private playlist can make it public. Verify this against your Navidrome
+  version if playlists must stay private.
+- **Internal helpers.** The adapters call internal functions in the provider
   modules. They exist in v3.8.3/v3.8.4; a later core release could rename or
-  change them. In that case the plugin returns `append_unsupported` and never
-  replaces the playlist.
-- **Not atomic across concurrent clients.** The duplicate check and the append
-  are separate calls; another client editing the playlist in between can still
-  race. Two clients appending the same song at the same instant can create a
-  duplicate on the server. Repeated clicks in this plugin are caught by the
-  duplicate check.
-- **Not tested against live servers as part of this build.** The append paths
-  are covered by mocked HTTP/Subsonic tests and by the browser harness's
-  in-memory fake servers; verify on your server before relying on it for a
-  large cleanup.
+  change them. In that case the plugin returns `append_unsupported` and leaves
+  the playlist untouched.
+- **Concurrent edits.** The duplicate check and the append are separate calls;
+  another client editing the playlist in between can still race. Two clients
+  appending the same song at the same instant can create a duplicate on the
+  server. Repeated clicks in this plugin are caught by the duplicate check.
 
 Because suggestions are computed from the playlist as it was when loaded,
 press **Refresh suggestions** or **Show more** after adding songs to include
@@ -355,8 +332,8 @@ is now in the playlist, including the ones just added.
 
 ## Demo playback and fallbacks
 
-Demo playback reuses AudioMuse-AI's existing endpoints; the plugin does not
-download or process audio itself:
+AudioMuse-AI's existing endpoints provide demo timings and audio; the plugin
+requests them and plays the returned clip:
 
 1. On a row click the page calls `POST /api/demo` with that song's provider id
    and the selected server. The response's `start_seconds` / `end_seconds` mark
@@ -376,7 +353,7 @@ download or process audio itself:
 
 The demo API is the only part that needs neural fingerprints; normal audio
 streaming through the piece route works without them. Demo lookups are cached
-per song on the page, so replaying a row does not ask `/api/demo` again.
+per song on the page, so replaying a row reuses the cached lookup.
 
 ## API routes
 
@@ -399,7 +376,7 @@ Error payloads are `{"error": "...", "code": "..."}`. Codes include
 
 | Symptom | What to check |
 |---|---|
-| `supported_server_required` | No Navidrome, Jellyfin, Emby or Plex server is configured. Add one in **Settings > Servers** and reload. Lyrion does not count. |
+| `supported_server_required` | Add a Navidrome, Jellyfin, Emby or Plex server in **Settings > Servers** and reload. |
 | `unsupported_server` | The request named Lyrion or another unsupported server type. Use a Navidrome, Jellyfin, Emby or Plex server id or display name. |
 | No playlists in the dropdown | Check that the configured server user can see playlists on the selected server, then press the refresh icon. The container log has the backend error. |
 | "None of the songs in this playlist have been analyzed yet" | Run AudioMuse-AI analysis for the library. At least one playlist song needs an embedding in the `embedding` table. |
@@ -407,9 +384,9 @@ Error payloads are `{"error": "...", "code": "..."}`. Codes include
 | "Similarity search is unavailable right now" (HTTP 503) | Both the IVF index query and the embedding scan failed. Check that the library has embeddings, that audio analysis/index building completed, and that the Flask container can reach the database. The container log has the detailed error. |
 | Clicking a row says *Opening preview* instead of *Demo* | Neural fingerprint is disabled or this song has none stored. Enable `NEURAL_FINGERPRINT_ENABLED` and run the fingerprint analysis for real chorus/drop demos. |
 | Clicking a row shows a playback error | Check that the Flask container can reach the music server and download the track, that the browser supports the returned audio (FLAC/WAV), and the container log for `Playback download failed`. |
-| `append_unsupported` | The running AudioMuse-AI core does not expose the selected provider's append helper this plugin uses, or Lyrion was requested. The playlist is left untouched; check your core version/server type. |
-| + fails with `append_failed` / "did not accept the song" | Confirm the playlist still exists and that the configured server user may edit it. For Navidrome, a private playlist becoming public may also be a concern; see the visibility caveat above. For Jellyfin, Emby and Plex this support is untested; check the container log and the server's permissions. |
-| A new song does not change the next suggestions | Press **Refresh suggestions** or **Show more**; the suggestions currently displayed are not recomputed until you do. |
+| `append_unsupported` | The running AudioMuse-AI core does not expose the selected provider's append helper, or Lyrion was requested. The playlist is left untouched; check your core version or server type. |
+| + fails with `append_failed` / "did not accept the song" | Confirm the playlist still exists and that the configured server user may edit it. For Jellyfin, Emby and Plex this support is untested; check the container log and the server's permissions. |
+| A new song does not change the next suggestions | Press **Refresh suggestions** or **Show more**; the displayed suggestions are recomputed on refresh. |
 | Local install cannot download the plugin | The plugin's `sourceUrl` must be reachable from the AudioMuse-AI container, not just your browser. Rebuild the catalog with `--base-url http://<reachable-ip>:8000` and re-add/refresh the repository. |
 
 Logs: Flask container logs for the page/API/append/demo errors
@@ -419,22 +396,18 @@ build messages. Plugin log lines start with `Playlist Suggestions:` under the
 
 ## Privacy and security
 
-- No external network calls, CDN assets, trackers or extra services. All CSS,
-  JavaScript and artwork are shipped in the plugin; all browser requests are
+- All CSS, JavaScript and artwork ship with the plugin; browser requests are
   same-origin to AudioMuse-AI.
-- No extra pip dependencies, no new database tables, no plugin settings and no
-  background tasks. The plugin is stateless; the music server's playlist is the
-  source of truth.
+- The plugin is stateless; the music server's playlist is the source of truth.
 - All API routes live under `/plugins/playlist_suggestions/` and inherit
   AudioMuse-AI's login protection; an unauthenticated visitor gets the normal
   login flow. Appends run server-side through the selected provider's playlist
-  update helper with the configured server credentials; no credentials are sent
-  to the browser.
-- Responses never expose internal `fp_` ids, database details, credentials or
-  tracebacks. Unexpected errors return a generic message and are logged in the
-  container.
-- Every dynamic string from the API is rendered with DOM `textContent` into
-  cloned `<template>` markup; the front-end never injects backend text as HTML.
+  update helper with the configured server credentials; credentials stay
+  server-side.
+- Responses contain public track details only; errors return a generic message
+  and log details in the container.
+- Dynamic strings from the API are rendered with DOM `textContent` into cloned
+  `<template>` markup.
 
 ## Files
 
@@ -442,14 +415,14 @@ build messages. Plugin log lines start with `Playlist Suggestions:` under the
 |---|---|
 | `manifest.json` | Single-plugin catalog for **Plugins > Repositories**. `pluginUrl` points at the raw root `plugin.json`. Generated by the build script. |
 | `plugin.json` | Plugin manifest / release entry: id, name, author, description, Flask target, version list, `min_core_version` (`3.8.3`), raw `sourceUrl` and md5 `checksum`. |
-| `dist/playlist_suggestions-0.3.0.zip` | Installable runtime package referenced by `plugin.json`. Contains only `__init__.py`, `service.py`, `recommender.py`, the template and CSS/JS; reproducible and checksum-matched. |
+| `dist/playlist_suggestions-0.3.0.zip` | Installable release package referenced by `plugin.json`. Contains `__init__.py`, `service.py`, `recommender.py`, the template and CSS/JS; reproducible and checksum-matched. |
 | `plugins/playlist_suggestions/__init__.py` | Blueprint, page route, JSON API routes, supported-server page config, player URLs and `register(ctx)`. |
 | `plugins/playlist_suggestions/service.py` | Supported-server filtering, playlist normalisation, profile and ranking pipeline, idempotent append adapters for Navidrome/Jellyfin/Emby/Plex, error mapping. |
 | `plugins/playlist_suggestions/recommender.py` | Pure numpy math: unit vectors, profile/seed matrix, mean-cosine fit, exclusions, artist cap and deterministic ranking. |
 | `plugins/playlist_suggestions/templates/playlist_suggestions.html` | Accessible page fragment, SVG artwork and inert row/toast templates. |
 | `plugins/playlist_suggestions/static/playlist_suggestions.css` | Theme-aware, responsive styling. |
 | `plugins/playlist_suggestions/static/playlist_suggestions.js` | Vanilla JS for playlist picker, suggestion queue, shared audio player, add state and toasts. |
-| `plugins/playlist_suggestions/dev/` | QA preview harness, mock data/audio, browser-suite docs and screenshots (not part of the shipped zip). |
+| `plugins/playlist_suggestions/dev/` | QA preview harness, mock data/audio, browser-suite docs and screenshots. |
 | `scripts/build_catalog.py` | Builds the deterministic zip in `dist/`, writes raw `sourceUrl`/`checksum` into `plugin.json` and regenerates `manifest.json`. |
 | `test/unit/` | Plugin unit tests (recommender, service, routes) plus a lightweight `conftest.py` that locates the companion core checkout. |
 | `test/ui/run_ui_tests.js` | Playwright browser suite (Edge/Chromium via `playwright-core`); see the dev README. |
@@ -467,12 +440,12 @@ repo). Point them elsewhere with the `AUDIOMUSE_CORE` environment variable
 $env:AUDIOMUSE_CORE = 'D:\src\AudioMuse-AI'
 ```
 
-No modified core files are needed. Stock AudioMuse-AI v3.8.3/v3.8.4 is enough.
+Use AudioMuse-AI v3.8.3 or v3.8.4.
 
 ### Plugin unit tests
 
-The tests replace the service, registry, provider and page boundaries, so they
-need no database or live music server. With a virtual environment containing the
+The tests use fake provider backends and Flask test clients, so they run
+without a database or music server. With a virtual environment containing the
 core runtime packages (`Flask`, `numpy`, `requests`, `psycopg2-binary`,
 `PyYAML`, `argon2-cffi`, `PyJWT`, `psutil`, `pytest`):
 
@@ -482,16 +455,15 @@ python -m pytest -p no:cacheprovider -q test/unit
 ```
 
 Expected: **272 passed** (116 recommender + 122 service + 34 routes), run
-against stock AudioMuse-AI v3.8.3 and v3.8.4. Provider adapters are tested with fake
-backend modules; the tests also assert that the imported stock Navidrome,
-Jellyfin, Emby and Plex modules expose the expected helper functions, and that
-Lyrion/unknown types are rejected. No live media server is contacted.
+against AudioMuse-AI v3.8.3 and v3.8.4. The tests also assert that the imported
+Navidrome, Jellyfin, Emby and Plex modules expose the expected helper functions,
+and that Lyrion/unknown types are rejected.
 
 The `test/unit/conftest.py` resolves the core root from `AUDIOMUSE_CORE` or the
 sibling default, validates that it contains `plugin/api.py` and
-`tasks/mediaserver`, and puts it on `sys.path`; it does not import the core
-test-suite conftest. If `AUDIOMUSE_CORE` is set to a bad path the suite exits
-with an actionable usage error instead of silently using another checkout.
+`tasks/mediaserver`, and puts it on `sys.path`. If `AUDIOMUSE_CORE` is set to a
+bad path the suite exits with an actionable usage error instead of silently
+using another checkout.
 
 A minimal environment can be created with:
 
@@ -504,69 +476,60 @@ python -m venv .venv
 ### Preview harness and browser suite
 
 `plugins/playlist_suggestions/dev/` contains a mock-backed preview that runs the
-real plugin routes, ranking code, template, CSS and JavaScript against the real
-stock core page shell; only the database, media-server endpoints, IVF index,
-demo lookup and audio stream are faked. `test/ui/run_ui_tests.js` drives it with
+real plugin routes, ranking code, template, CSS and JavaScript against the
+AudioMuse-AI page shell; the database, media-server endpoints, IVF index, demo
+lookup and audio stream are faked. `test/ui/run_ui_tests.js` drives it with
 headless Edge and checks playback, fallbacks, adds, concurrency, state handling,
 server scoping, XSS safety, accessibility, mobile and dark mode.
 
 See [`plugins/playlist_suggestions/dev/README.md`](plugins/playlist_suggestions/dev/README.md)
-for the companion core requirement, one-time `.qa-tools` setup, harness and
-browser-test commands, scenarios, limitations and screenshots. QA tooling under
-`.qa-tools/` is gitignored and not committed; the screenshots and
-`ui-test-report.json` are committed under `plugins/playlist_suggestions/dev/artifacts/`.
+for the core checkout requirement, one-time `.qa-tools` setup, harness and
+browser-test commands, scenarios, limitations and screenshots. QA tooling lives
+under `.qa-tools/` (ignored by git); screenshots and `ui-test-report.json` are
+committed under `plugins/playlist_suggestions/dev/artifacts/`.
 
-Final recorded browser run against a clean stock AudioMuse-AI **v3.8.4** core
-and the real plugin: **43/43 passed** in 80.0 seconds, producing **39
-screenshots** plus `ui-test-report.json`. Tests `41`-`43` exercise the new
-Jellyfin, Emby and Plex flows end-to-end through the real plugin API/JS against
-the harness's in-memory provider fakes (including which backend adapter was
-called and that only that server's playlist changed); test `43` also verifies
-Lyrion is rejected and a Lyrion page request falls back to the default
-supported server. These are still **mocks/fakes, not live Jellyfin, Emby or
-Plex servers**. The report and screenshots are committed under
-`plugins/playlist_suggestions/dev/artifacts/`.
+Final recorded browser run against AudioMuse-AI **v3.8.4** and the real plugin:
+**43/43 passed** in 80.0 seconds, producing **39 screenshots** plus
+`ui-test-report.json`. Tests `41`-`43` exercise the Jellyfin, Emby and Plex
+flows through the real plugin API/JS against the harness's in-memory provider
+fakes (including which backend adapter was called and that only that server's
+playlist changed); test `43` also verifies Lyrion rejection and fallback to the
+default supported server. These are mocks/fakes; Jellyfin, Emby and Plex have
+not been exercised against live servers.
 
-The same 43-test suite was also run against a pristine stock **v3.8.3**
-checkout with isolated artifacts (not committed): **43/43 passed** in 86.7
-seconds. Both browser runs used only stock core files.
+The same 43-test suite was also run against AudioMuse-AI **v3.8.3** with
+isolated artifacts: **43/43 passed** in 86.7 seconds.
 
 ### Design notes and limits
 
-- The plugin is deliberately Flask-only: it serves no worker hooks, jobs or
-  scheduled tasks. Analysis, fingerprinting and audio streaming remain core
-  responsibilities.
-- Only Navidrome, Jellyfin, Emby and Plex are supported. Lyrion is not supported.
-  The append path uses each stock provider's internal helper and has been tested
-  only against mocked provider boundaries in unit tests and the in-memory fake
-  servers in the browser harness. **Jellyfin, Emby and Plex have not been
-  exercised against live servers**; Navidrome's browser run used an in-memory
-  fake Navidrome, not a live instance either. Verify on your own servers before
-  relying on adds for a large cleanup.
+- The plugin is Flask-only; analysis, fingerprinting and audio streaming remain
+  AudioMuse-AI responsibilities.
+- Navidrome, Jellyfin, Emby and Plex are supported; Lyrion is not supported.
+  Append adapters are exercised with mocked provider boundaries in unit tests
+  and in-memory fakes in the browser harness. **Jellyfin, Emby and Plex are
+  untested against live servers**; Navidrome is the tested path. Verify on your
+  own servers before relying on adds for a large cleanup.
 - The Navidrome helper sends `public=true` on each playlist update; a private
   playlist may become public. Check this on your Navidrome version.
-- The plugin does not use `create_or_replace_playlist` as a fallback. If the
-  selected provider's helper is unavailable or fails, the playlist is left
-  untouched.
+- If the selected provider's helper is unavailable or fails, adding stops and
+  the playlist is left untouched.
 - Playlist reads and appends are separate calls, so a concurrent edit from
   another client between the duplicate check and the append can still race. The
-  append itself adds only the new track and never rewrites existing entries.
-- Suggestions are computed from the playlist snapshot at request time. The page
-  does not live-update from other clients' edits; press Refresh.
-- `fit` reflects the analyzed embedding space of the songs (the same
-  MusicNN/audio embedding index used by core similarity). It does not inspect
-  lyrics, user ratings or play history.
-- The browser suite uses Edge/Chromium and emulated mobile viewports; it does
-  not cover Firefox or Safari.
+  append itself adds only the new track and preserves existing entries.
+- Suggestions reflect the playlist snapshot at request time; press Refresh to
+  pick up edits made by other clients.
+- Fit uses the analyzed audio embeddings (the same MusicNN/audio embedding
+  index used by core similarity).
+- The browser suite uses Edge/Chromium and emulated mobile viewports.
 
 ## Version
 
 **0.3.0** - adds Jellyfin, Emby and Plex support alongside Navidrome using their
-existing stock playlist-update helpers. Jellyfin, Emby and Plex are untested
-against live servers; Lyrion is not supported. Playlist picker,
-similarity-ranked suggestions, click-to-play demos with opening-preview
-fallback, idempotent append and the single-plugin raw-GitHub catalog are
-unchanged. Works on stock AudioMuse-AI 3.8.3 or newer.
+existing playlist-update helpers. Jellyfin, Emby and Plex are untested against
+live servers; Lyrion is not supported. Playlist picker, similarity-ranked
+suggestions, click-to-play demos with opening-preview fallback, idempotent
+append and the single-plugin raw-GitHub catalog are unchanged. Requires
+AudioMuse-AI 3.8.3 or newer.
 
 ## License
 

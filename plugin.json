@@ -10,7 +10,7 @@
     {
       "version": "0.3.0",
       "min_core_version": "3.8.3",
-      "changelog": "Adds Jellyfin, Emby and Plex support alongside Navidrome using their existing playlist-update helpers on stock AudioMuse-AI. Jellyfin, Emby and Plex are untested against live servers; Lyrion is not supported. Playlist picker, similarity-ranked suggestions, click-to-play demos and idempotent append are unchanged.",
+      "changelog": "Adds Jellyfin, Emby and Plex support alongside Navidrome using each server's existing playlist-update helper. Jellyfin, Emby and Plex are untested against live servers; Lyrion is not supported. Playlist picker, similarity-ranked suggestions, click-to-play demos and idempotent append are unchanged.",
       "imageUrl": "",
       "sourceUrl": "https://raw.githubusercontent.com/zigzag1001/audiomuse-playlist-suggestions-plugin/main/dist/playlist_suggestions-0.3.0.zip",
       "checksum": "d68626bb8a2ef7dd20b4ddccb110bf2c"

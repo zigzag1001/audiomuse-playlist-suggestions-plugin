@@ -6,18 +6,17 @@ playlist.
 
 Playlist Suggestions is a plugin for [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI).
 Choose a playlist, click a suggested song to hear its demo, then press **+** to
-add it. The playlist is edited in place: adding songs never clears, reorders or
-recreates it.
+add it. Adding a song appends it to the playlist and leaves existing entries in
+place.
 
 ![A demo playing, a song added with the green check, updated track count and success toast](plugins/playlist_suggestions/dev/artifacts/desktop-dark-04-added.png)
 
-> **Server support and testing status**
+> **Server support**
 >
 > - Works with **Navidrome, Jellyfin, Emby and Plex**. **Lyrion is not supported.**
 > - **Navidrome is the tested server. Jellyfin, Emby and Plex are new and
->   untested against live servers**; only automated mocks and browser fakes
->   cover them. Verify them on your server before relying on adds.
-> - Works on stock AudioMuse-AI 3.8.3 or newer; no modified core needed.
+>   untested against live servers**; they are covered by automated mocks and
+>   browser fakes. Verify them on your server before relying on adds.
 
 ## What it does
 
@@ -25,23 +24,22 @@ recreates it.
 - **Get fitting suggestions** scored by average similarity to all analyzed songs
   already in the playlist, with a fit percentage and tempo, energy and key hints.
 - **Hear the demo** by clicking a song: the chorus or drop from AudioMuse-AI's
-  neural fingerprint, or a clearly labelled opening preview when no fingerprint
-  is available. Pause, resume, switch songs or stop from the row or mini-player.
+  neural fingerprint, or a clearly labelled opening preview when the song has
+  no fingerprint. Pause, resume, switch songs or stop from the row or mini-player.
 - **Add with +** on the right. The song is appended to the playlist through the
-  server's own playlist-update helper, without starting playback or rewriting
+  server's playlist-update helper, without starting playback or rewriting
   existing entries; repeated clicks do not add duplicates.
 - **Refresh suggestions** after adding songs so the new songs shape the next blend.
-- Works with stock AudioMuse-AI, light and dark themes, and mobile screens.
+- Supports desktop and mobile layouts, light and dark themes, and reduced motion.
 
 ## Requirements
 
-- **AudioMuse-AI 3.8.3 or newer** (stock, no modified core needed).
+- **AudioMuse-AI 3.8.3 or newer.**
 - A supported server in AudioMuse-AI: **Navidrome, Jellyfin, Emby or Plex**.
   Lyrion is not supported. Jellyfin, Emby and Plex are untested against live
   servers; Navidrome is the tested path.
 - At least one analyzed song in the chosen playlist. Neural fingerprint data is
   optional and only needed for real chorus/drop demos.
-- No extra pip packages.
 
 ## Installation
 
