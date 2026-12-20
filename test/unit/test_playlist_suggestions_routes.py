@@ -13,10 +13,12 @@ Flask test app while replacing the service layer, server resolver and page
 wrapper at their boundaries, so no database or media server is touched.
 
 Main Features:
-* Home page renders the plugin body with scope, player URLs, limits and the
-  effective server configuration the front-end reads.
+* Home page renders the plugin body through the stock core page wrapper and
+  embeds the Navidrome server selection, player URLs and limits the front-end
+  reads.
 * Playlist, suggestion and add endpoints pass the selected server through and
-  turn service errors into safe JSON error responses.
+  turn service errors, including Navidrome-only server errors, into safe JSON
+  error responses.
 * Static assets are served under /plugins/playlist_suggestions/assets/.
 """
 
@@ -50,10 +52,28 @@ def _load_plugin():
 plugin = _load_plugin()
 service = plugin.service
 ServiceError = service.ServiceError
+_REAL_SERVER_OPTIONS = service.server_options
 
 SERVER_OPTIONS = [
-    {'id': 'srv-home', 'name': 'Home', 'type': 'jellyfin', 'is_default': True},
+    {'id': 'srv-home', 'name': 'Home', 'type': 'navidrome', 'is_default': True},
     {'id': 'srv-cabin', 'name': 'Cabin', 'type': 'navidrome', 'is_default': False},
+]
+
+MIXED_SERVERS = [
+    {
+        'server_id': 'srv-home',
+        'name': 'Home',
+        'server_type': 'jellyfin',
+        'is_default': True,
+        'creds': {},
+    },
+    {
+        'server_id': 'srv-cabin',
+        'name': 'Cabin',
+        'server_type': 'navidrome',
+        'is_default': False,
+        'creds': {},
+    },
 ]
 
 
@@ -61,8 +81,8 @@ SERVER_OPTIONS = [
 def rendered(monkeypatch):
     calls = []
 
-    def fake_render_page(body, title=None, active='plugins', page_scope=None):
-        calls.append({'body': body, 'title': title, 'active': active, 'page_scope': page_scope})
+    def fake_render_page(body, title=None, active='plugins', **kwargs):
+        calls.append({'body': body, 'title': title, 'active': active, 'kwargs': kwargs})
         return '<!doctype html><html><body>' + body + '</body></html>'
 
     monkeypatch.setattr(plugin.plugin_api, 'render_page', fake_render_page)
@@ -108,7 +128,7 @@ def _embedded_config(html):
 
 
 class TestHomePage:
-    def test_home_renders_body_with_server_scope_and_player_config(self, client, rendered):
+    def test_home_renders_body_with_navidrome_server_and_player_config(self, client, rendered):
         response = client.get('/plugins/playlist_suggestions/')
 
         assert response.status_code == 200
@@ -116,7 +136,8 @@ class TestHomePage:
         assert len(rendered) == 1
         assert rendered[0]['title'] is None
         assert rendered[0]['active'] == 'plugins'
-        assert rendered[0]['page_scope'] == 'server'
+        assert rendered[0]['kwargs'] == {}
+        assert set(rendered[0]) == {'body', 'title', 'active', 'kwargs'}
         assert 'id="psi-app"' in html
         assert 'id="psi-playlist-select"' in html
         assert 'id="psi-config"' in html
@@ -150,6 +171,14 @@ class TestHomePage:
         config = _embedded_config(response.get_data(as_text=True))
         assert config['serverId'] == 'srv-home'
 
+    def test_home_falls_back_to_default_for_non_navidrome_server(self, client, rendered):
+        response = client.get('/plugins/playlist_suggestions/?server=srv-jellyfin')
+
+        assert response.status_code == 200
+        config = _embedded_config(response.get_data(as_text=True))
+        assert config['serverId'] == 'srv-home'
+        assert config['serverName'] == 'Home'
+
     def test_home_single_server_config(self, client, rendered, monkeypatch):
         monkeypatch.setattr(service, 'server_options', lambda: [dict(SERVER_OPTIONS[0])])
         response = client.get('/plugins/playlist_suggestions/')
@@ -157,6 +186,21 @@ class TestHomePage:
         config = _embedded_config(response.get_data(as_text=True))
         assert config['multiServer'] is False
         assert config['servers'] == [SERVER_OPTIONS[0]]
+
+    def test_home_picks_first_navidrome_when_no_server_is_default(
+        self, client, rendered, monkeypatch
+    ):
+        options = [
+            {'id': 'srv-cabin', 'name': 'Cabin', 'type': 'navidrome', 'is_default': False},
+            {'id': 'srv-den', 'name': 'Den', 'type': 'navidrome', 'is_default': False},
+        ]
+        monkeypatch.setattr(service, 'server_options', lambda: options)
+        response = client.get('/plugins/playlist_suggestions/')
+
+        config = _embedded_config(response.get_data(as_text=True))
+        assert config['serverId'] == 'srv-cabin'
+        assert config['serverName'] == 'Cabin'
+        assert config['multiServer'] is True
 
     def test_home_survives_registry_failure(self, client, rendered, monkeypatch):
         def broken_servers():
@@ -168,7 +212,51 @@ class TestHomePage:
         assert response.status_code == 200
         config = _embedded_config(response.get_data(as_text=True))
         assert config['serverId'] is None
+        assert config['serverName'] == 'your Navidrome server'
         assert config['servers'] == []
+        assert config['multiServer'] is False
+
+    def test_home_config_lists_only_navidrome_servers(self, client, rendered, monkeypatch):
+        monkeypatch.setattr(service, 'server_options', _REAL_SERVER_OPTIONS)
+        monkeypatch.setattr(
+            plugin.plugin_api, 'list_servers', lambda: [dict(row) for row in MIXED_SERVERS]
+        )
+        response = client.get('/plugins/playlist_suggestions/')
+
+        assert response.status_code == 200
+        config = _embedded_config(response.get_data(as_text=True))
+        assert config['servers'] == [
+            {'id': 'srv-cabin', 'name': 'Cabin', 'type': 'navidrome', 'is_default': False},
+        ]
+        assert config['serverId'] == 'srv-cabin'
+        assert config['serverName'] == 'Cabin'
+        assert config['multiServer'] is False
+
+    def test_home_config_without_navidrome_servers_uses_fallback_name(
+        self, client, rendered, monkeypatch
+    ):
+        non_navidrome_rows = [
+            {
+                'server_id': 'srv-home',
+                'name': 'Home',
+                'server_type': 'jellyfin',
+                'is_default': True,
+                'creds': {},
+            },
+        ]
+        monkeypatch.setattr(service, 'server_options', _REAL_SERVER_OPTIONS)
+        monkeypatch.setattr(
+            plugin.plugin_api,
+            'list_servers',
+            lambda: [dict(row) for row in non_navidrome_rows],
+        )
+        response = client.get('/plugins/playlist_suggestions/')
+
+        assert response.status_code == 200
+        config = _embedded_config(response.get_data(as_text=True))
+        assert config['servers'] == []
+        assert config['serverId'] is None
+        assert config['serverName'] == 'your Navidrome server'
         assert config['multiServer'] is False
 
 
@@ -211,6 +299,25 @@ class TestPlaylistsApi:
 
         assert response.status_code == 502
         assert response.get_json() == {'error': 'Music server unreachable.', 'code': 'media_server_error'}
+
+    @pytest.mark.parametrize(
+        'code, message',
+        [
+            ('unsupported_server', 'Playlist Suggestions only supports Navidrome servers.'),
+            ('navidrome_required', 'Playlist Suggestions requires a Navidrome music server.'),
+        ],
+    )
+    def test_navidrome_selection_errors_are_passed_through(
+        self, client, monkeypatch, code, message
+    ):
+        def broken(server_id=None):
+            raise ServiceError(message, 400, code)
+
+        monkeypatch.setattr(service, 'list_playlists', broken)
+        response = client.get('/plugins/playlist_suggestions/api/playlists')
+
+        assert response.status_code == 400
+        assert response.get_json() == {'error': message, 'code': code}
 
     def test_unexpected_error_is_generic_500(self, client, monkeypatch):
         def broken(server_id=None):
@@ -272,6 +379,25 @@ class TestSuggestionsApi:
 
         assert response.status_code == 404
         assert response.get_json() == {'error': 'That playlist was not found.', 'code': 'playlist_not_found'}
+
+    def test_unsupported_server_error_is_passed_through(self, client, monkeypatch):
+        def unsupported(playlist_id, limit=None, server_id=None):
+            raise ServiceError(
+                'Playlist Suggestions only supports Navidrome servers.',
+                400,
+                'unsupported_server',
+            )
+
+        monkeypatch.setattr(service, 'suggest', unsupported)
+        response = client.get(
+            '/plugins/playlist_suggestions/api/suggestions?playlist=pl-1&server=srv-home'
+        )
+
+        assert response.status_code == 400
+        assert response.get_json() == {
+            'error': 'Playlist Suggestions only supports Navidrome servers.',
+            'code': 'unsupported_server',
+        }
 
     def test_unexpected_suggest_error_is_generic_500(self, client, monkeypatch):
         def broken(*args, **kwargs):
@@ -347,7 +473,12 @@ class TestAddApi:
 
     def test_add_service_error_returns_502_payload(self, client, monkeypatch):
         def broken(playlist_id, item_id, server_id=None):
-            raise ServiceError('The music server did not accept the song.', 502, 'append_failed')
+            raise ServiceError(
+                'Navidrome did not accept the song. Check that the playlist still exists and that '
+                'the configured Navidrome user may edit it, then try again.',
+                502,
+                'append_failed',
+            )
 
         monkeypatch.setattr(service, 'add_song', broken)
         response = client.post(
@@ -357,7 +488,31 @@ class TestAddApi:
 
         assert response.status_code == 502
         assert response.get_json() == {
-            'error': 'The music server did not accept the song.', 'code': 'append_failed',
+            'error': (
+                'Navidrome did not accept the song. Check that the playlist still exists and that '
+                'the configured Navidrome user may edit it, then try again.'
+            ),
+            'code': 'append_failed',
+        }
+
+    def test_add_unsupported_server_error_is_passed_through(self, client, monkeypatch):
+        def unsupported(playlist_id, item_id, server_id=None):
+            raise ServiceError(
+                'Playlist Suggestions only supports Navidrome servers.',
+                400,
+                'unsupported_server',
+            )
+
+        monkeypatch.setattr(service, 'add_song', unsupported)
+        response = client.post(
+            '/plugins/playlist_suggestions/api/add',
+            json={'playlist_id': 'pl-1', 'item_id': 'prov-c1', 'server': 'srv-home'},
+        )
+
+        assert response.status_code == 400
+        assert response.get_json() == {
+            'error': 'Playlist Suggestions only supports Navidrome servers.',
+            'code': 'unsupported_server',
         }
 
     def test_add_unknown_server_returns_400(self, client, monkeypatch):

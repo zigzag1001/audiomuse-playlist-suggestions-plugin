@@ -1,215 +1,233 @@
 {
-  "at": "2026-12-20T09:18:22.054Z",
+  "at": "2026-12-20T10:42:32.351Z",
   "harness": "http://127.0.0.1:5199",
   "pluginRepo": "N:\\agents\\projects\\audiomuse-plugin\\audiomuse-playlist-suggestions-plugin",
   "harnessPath": "N:\\agents\\projects\\audiomuse-plugin\\audiomuse-playlist-suggestions-plugin\\plugins\\playlist_suggestions\\dev\\harness.py",
   "coreRoot": "N:\\agents\\projects\\audiomuse-plugin\\AudioMuse-AI",
   "edge": "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "artifacts": "N:\\agents\\projects\\audiomuse-plugin\\audiomuse-playlist-suggestions-plugin\\plugins\\playlist_suggestions\\dev\\artifacts",
-  "durationMs": 77184,
+  "durationMs": 91561,
+  "durationSeconds": 91.6,
   "total": 40,
   "passed": 40,
   "failed": 0,
+  "coreVersion": "v3.8.4",
+  "pluginSha256": {
+    "plugins/playlist_suggestions/__init__.py": "1b5476f4a156d138e534e71297affdadd3514f3b6b9957816bc86cb7c039312d",
+    "plugins/playlist_suggestions/service.py": "4a467bf3ad30764d06bc66f487a4a0d20ed8bf45a06281e93db511743e7cb524",
+    "plugins/playlist_suggestions/recommender.py": "9e7c732c539af62e4e93cddbe4a1e921cef9056a513c46a3398ddc650438193e",
+    "plugins/playlist_suggestions/static/playlist_suggestions.js": "d7bca62bd12349bc66bfbd6f25feea0200834c0b05a6ed1212c5d27a90d903fb",
+    "plugins/playlist_suggestions/static/playlist_suggestions.css": "91e3e8bde56224e8588b07f2b8c34f737d94896dfbde9895278cd9e6d0859681",
+    "plugins/playlist_suggestions/templates/playlist_suggestions.html": "c60e09fd3ad5b5cc42a752b96162762a75a26cccc9a258ef1db1c44ffb7a917c"
+  },
+  "coreSha256": {
+    "config.py": "29ad99cf8835d8467acfee0ac7a1d658b893bcb6d45f46747e20de47edb480e7",
+    "plugin/api.py": "0fec55799604cb22bbddd369338923431fe0f0a0fb4654411a70322fb4bd5af4",
+    "templates/includes/layout.html": "055fe0d690648df3f5e7e76ca4c23e1b9bd06bdc491520d703a90738c283b37c",
+    "templates/plugin_page.html": "c9648ca20a389a37a0724b23e9b89f59a467685c54d2d625f5aade9196581754",
+    "static/server_selector.js": "8ff5366f5cc72250624c57ba55c674f61bb7164307d6d62325973fb3d4cf94a5",
+    "tasks/mediaserver/navidrome.py": "5d51762d7fb6603a23ce2418cfc7104c9327a131eec342de71f3cfc818be59ee"
+  },
   "results": [
     {
       "name": "01 shell: real core layout + plugin page loads with no console errors",
       "status": "passed",
-      "ms": 1572
+      "ms": 1789
     },
     {
       "name": "02 rain check: theme toggle + sidebar open work through the real core menu.js",
       "status": "passed",
-      "ms": 1248
+      "ms": 1582
     },
     {
       "name": "03 playlists: error state, then Try again recovers",
       "status": "passed",
-      "ms": 794
+      "ms": 1127
     },
     {
       "name": "04 playlists: empty list shows helpful empty state",
       "status": "passed",
-      "ms": 483
+      "ms": 824
     },
     {
       "name": "05 single_playlist: the only playlist auto-selects and loads suggestions",
       "status": "passed",
-      "ms": 694
+      "ms": 1026
     },
     {
       "name": "06 suggestions: ranked rows, summary, fit scores, metadata chips and footer",
       "status": "passed",
-      "ms": 1391
+      "ms": 1709
     },
     {
       "name": "07 show more: increases the limit, appends rows, then hides itself when exhausted",
       "status": "passed",
-      "ms": 830
+      "ms": 1161
     },
     {
       "name": "08 suggestions: error state, then Retry recovers",
       "status": "passed",
-      "ms": 918
+      "ms": 1261
     },
     {
       "name": "09 empty reasons: empty_playlist, no_analysis and no_candidates each render helpful copy",
       "status": "passed",
-      "ms": 1696
+      "ms": 2019
     },
     {
       "name": "10 playback: clicking a row plays real audio, highlights the row and shows the mini-player",
       "status": "passed",
-      "ms": 1030
+      "ms": 1374
     },
     {
       "name": "11 playback: same row pauses/resumes, mini-player toggle and stop work",
       "status": "passed",
-      "ms": 1084
+      "ms": 1431
     },
     {
       "name": "12 playback: switching rows while playing moves playback and clears the old row",
       "status": "passed",
-      "ms": 1383
+      "ms": 1706
     },
     {
       "name": "13 playback: the audio ended event hides the player and resets the row",
       "status": "passed",
-      "ms": 3619
+      "ms": 3950
     },
     {
       "name": "14 playback: audio stream failure shows a friendly error, resets the row and player",
       "status": "passed",
-      "ms": 1484
+      "ms": 1800
     },
     {
       "name": "15 fallback: missing/neutral demo times play a labelled Opening preview (start=0)",
       "status": "passed",
-      "ms": 707
+      "ms": 1019
     },
     {
       "name": "16 fallback: demo lookup 503 (neural disabled) plays Opening preview; lookup cached per song",
       "status": "passed",
-      "ms": 1643
+      "ms": 1969
     },
     {
       "name": "17 fallback: demo 500 and demo_null scenarios both fall back to Opening preview",
       "status": "passed",
-      "ms": 1332
+      "ms": 1649
     },
     {
       "name": "18 add: + posts the exact payload, marks the row added, increments the count and never starts playback",
       "status": "passed",
-      "ms": 1066
+      "ms": 1420
     },
     {
       "name": "19 add while playing: + remains clickable, adds the row, and playback keeps going",
       "status": "passed",
-      "ms": 1358
+      "ms": 1700
     },
     {
       "name": "20 add already_present: treated as added with an explanatory toast and no server append",
       "status": "passed",
-      "ms": 1450
+      "ms": 1802
     },
     {
       "name": "21 add error: + re-enables with an error toast and no added state; a retry succeeds",
       "status": "passed",
-      "ms": 1223
+      "ms": 1609
     },
     {
       "name": "22 slow network: skeleton/loading chrome, disabled controls, concurrent adds and double-click guard",
       "status": "passed",
-      "ms": 4836
+      "ms": 5160
     },
     {
       "name": "23 rapid row switching: a slow stale demo response never hijacks playback",
       "status": "passed",
-      "ms": 7038
+      "ms": 7355
     },
     {
       "name": "24 rapid playlist switching: a slow stale suggestions response never overwrites the newer playlist",
       "status": "passed",
-      "ms": 3590
+      "ms": 3925
     },
     {
       "name": "25 refresh: Refresh suggestions re-reads the playlist and excludes the newly added song; Refresh playlists keeps context",
       "status": "passed",
-      "ms": 4704
+      "ms": 5024
     },
     {
       "name": "26 persistence: last playlist per server is auto-restored on reload; a stale saved id is ignored",
       "status": "passed",
-      "ms": 1025
+      "ms": 1346
     },
     {
-      "name": "27 servers: the sidebar-selected Office server scopes playlists, suggestions, demo and add requests",
+      "name": "27 servers: the localStorage-selected Office Navidrome server scopes playlists, suggestions, demo and add requests",
       "status": "passed",
-      "ms": 1334
+      "ms": 2452
     },
     {
-      "name": "28 single server: no pill or scope chip, yet requests still carry the selected server",
+      "name": "28 single server: no multi-server pill, yet requests still carry the selected server",
       "status": "passed",
-      "ms": 1951
+      "ms": 2298
     },
     {
       "name": "29 xss: hostile song metadata renders literally, creates no nodes and never executes",
       "status": "passed",
-      "ms": 1218
+      "ms": 1561
     },
     {
       "name": "30 long titles: desktop rows wrap long titles/artists without overflow or overlap",
       "status": "passed",
-      "ms": 819
+      "ms": 1151
     },
     {
       "name": "31 long titles: mobile 390px rows wrap long titles/artists without overflow or overlap",
       "status": "passed",
-      "ms": 1038
+      "ms": 1341
     },
     {
       "name": "32 mobile 390x844: no overflow, usable rows and + targets, playback player and add state",
       "status": "passed",
-      "ms": 2914
+      "ms": 3257
     },
     {
       "name": "33 dark theme: prefers-color-scheme dark paints a coherent dark page, list and player",
       "status": "passed",
-      "ms": 2494
+      "ms": 2845
     },
     {
       "name": "34 dark theme: sidebar open + toggling back to light works and re-themes the plugin",
       "status": "passed",
-      "ms": 1710
+      "ms": 2059
     },
     {
       "name": "35 keyboard + ARIA: Tab to row, Enter/Space playback, add via keyboard, focus-visible outline and live regions",
       "status": "passed",
-      "ms": 1550
+      "ms": 1891
     },
     {
       "name": "36 axe-style sanity: buttons have accessible names, images/SVGs are hidden, single h1 per state",
       "status": "passed",
-      "ms": 542
+      "ms": 891
     },
     {
       "name": "37 slow: clicking the same row while its demo lookup is pending cancels playback and never fetches audio",
       "status": "passed",
-      "ms": 5217
+      "ms": 5864
     },
     {
       "name": "38 slow: an add that completes after switching playlists names the playlist it really appended to",
       "status": "passed",
-      "ms": 4629
+      "ms": 4937
     },
     {
       "name": "39 reduced motion: prefers-reduced-motion disables equalizer, toast, player and row animations",
       "status": "passed",
-      "ms": 977
+      "ms": 1325
     },
     {
       "name": "40 show more while playing: appended rows keep the playing row and playback, and a newly appended row can take over",
       "status": "passed",
-      "ms": 1962
+      "ms": 2282
     }
   ],
   "screenshots": [

@@ -1,17 +1,27 @@
-"""Dev preview / QA harness for the Playlist Suggestions plugin.
+"""Dev preview / QA harness for the Navidrome-only Playlist Suggestions plugin.
 
-Serves the REAL plugin code (blueprint, routes, service, recommender) and the
-REAL core page shell (plugin_page.html -> includes/layout.html + style.css /
-menu.css / server_selector.js) on a local port, with only the heavy backend
-edges replaced by in-memory fakes:
+Serves the REAL plugin code (blueprint, routes, service, recommender) on top of
+the REAL page shell from a STOCK AudioMuse-AI checkout (plugin_page.html ->
+includes/layout.html + style.css / menu.css / server_selector.js) on a local
+port, with only the heavy backend edges replaced by in-memory fakes:
 
 * plugin.api.list_servers / use_server       -> scenario servers + contextvar
 * plugin.api.get_tracks_by_ids               -> mock catalogue rows
 * plugin.api.get_db                          -> fake cursor serving embeddings
-* tasks.mediaserver.*                        -> in-memory playlists (append works)
+* tasks.mediaserver.get_all_playlists /
+  get_playlist_track_ids                      -> in-memory playlists
+* tasks.mediaserver.navidrome._add_to_playlist -> in-memory append
+  (service.navidrome_backend points at this stub; stock core has no public
+  append API)
 * tasks.mediaserver.registry.*               -> identity id translation
 * tasks.ivf_manager                          -> no index neighbors (scan fallback)
 * app_server_context.resolve_request_server_id -> scenario server resolution
+
+The plugin only calls APIs that exist in stock AudioMuse-AI v3.8.4 (and v3.8.3):
+plugin.api.render_page(body, title=None,
+active='plugins'), plugin.api.list_servers/use_server/get_tracks_by_ids/get_db/
+config, tasks.mediaserver.get_all_playlists/get_playlist_track_ids, the stock
+Navidrome backend module and the stock page templates/static assets.
 
 Core routes the plugin page talks to are stubbed by the harness itself:
   POST /api/demo                         (timings, null, invalid, 503, 500)
@@ -391,7 +401,10 @@ def _get_playlist_track_ids(playlist_id):
         return list(entry['track_ids'])
 
 
-def _add_tracks_to_playlist(playlist_id, item_ids, user_creds=None):
+# Stock AudioMuse-AI has no public playlist-append API. The plugin appends
+# through the stock Navidrome backend's private ``_add_to_playlist`` helper;
+# this stub mirrors that signature and its truthy/falsy return value.
+def _navidrome_add_to_playlist(playlist_id, item_ids, user_creds=None):
     server_id = _bound_server()
     scenario = _scenario()
     with _lock:
@@ -437,7 +450,13 @@ class _RegistryStub:
 class _MediaServerStub:
     get_all_playlists = staticmethod(_get_all_playlists)
     get_playlist_track_ids = staticmethod(_get_playlist_track_ids)
-    add_tracks_to_playlist = staticmethod(_add_tracks_to_playlist)
+
+
+class _NavidromeStub:
+    """Stands in for ``tasks.mediaserver.navidrome``: the real module is imported
+    first, then the harness overrides ``service.navidrome_backend``."""
+
+    _add_to_playlist = staticmethod(_navidrome_add_to_playlist)
 
 
 class _ServerContextStub:
@@ -509,6 +528,9 @@ def load_real_plugin():
     plugin_api.get_db = lambda: _FakeDb()
 
     service.mediaserver = _MediaServerStub()
+    # The real tasks.mediaserver.navidrome module was imported by service at
+    # import time; replace the backend it calls with the in-memory stub.
+    service.navidrome_backend = _NavidromeStub()
     service.registry = _RegistryStub()
     mod.app_server_context = _ServerContextStub()
 
@@ -862,6 +884,12 @@ def main(argv=None):
     print(f'[psi-harness] core templates: {core_root / "templates"}')
     print(f'[psi-harness] core static: {core_root / "static"}')
     print(f'[psi-harness] real plugin loaded: audiomuse_plugins.{PLUGIN_ID}')
+    print(
+        '[psi-harness] tasks stubs: mediaserver.get_all_playlists/get_playlist_track_ids, '
+        'mediaserver.navidrome._add_to_playlist (via service.navidrome_backend), '
+        'mediaserver.registry.{canonical_input_ids,translate_ids,availability_sql}, '
+        'ivf_manager.find_nearest_neighbors_by_vector'
+    )
     print(f'[psi-harness] scenario: {_scenario()}')
     print(f'[psi-harness] page: http://{args.host}:{args.port}{PLUGIN_PREFIX}/')
     sys.stdout.flush()

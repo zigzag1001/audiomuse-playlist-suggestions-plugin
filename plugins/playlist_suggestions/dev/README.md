@@ -15,14 +15,42 @@ only at `<this repo>/plugins`, and the harness refuses to start if the loaded pl
 is not under `plugins/playlist_suggestions/`. The core checkout's own `plugins/` folder is
 never searched.
 
-Both tools resolve the core checkout root in the same order:
+### Navidrome-only contract on stock core
+
+The plugin runs on **stock AudioMuse-AI v3.8.4** (and is v3.8.3-compatible: `plugin.json`
+keeps `min_core_version` `3.8.3`). No core changes, custom routes or custom helpers are
+needed or assumed. In particular:
+
+* **Navidrome only.** `service.server_options()` lists only servers whose `server_type` is
+  `navidrome`. An explicit non-Navidrome server id/name is rejected with HTTP 400
+  `unsupported_server`; an install with no Navidrome server answers 400
+  `navidrome_required`. Default selection is the default Navidrome server, else the first
+  Navidrome server. Jellyfin, Emby, Plex and Lyrion are not supported.
+* **Append uses the stock Navidrome backend.** `service.add_song` calls
+  `service._append_to_navidrome`, which invokes the stock private helper
+  `tasks.mediaserver.navidrome._add_to_playlist(playlist_id, [provider_song_id])` and treats
+  its truthy/falsy result as success/failure. Stock core has no public append API; the
+  harness therefore stubs `service.navidrome_backend` with
+  `_NavidromeStub._add_to_playlist(playlist_id, item_ids, user_creds=None)`.
+* **Stock page shell.** `__init__._render_page` calls
+  `plugin_api.render_page(body, title=None, active='plugins')`. Stock v3.8.4 maps
+  `plugins` to catalogue scope, so the core shell may render its own sidebar server picker
+  and a `Catalogue` scope chip on this page when two or more servers are configured; those
+  are core-owned chrome, not plugin controls, and the browser tests do not depend on them.
+  There is no in-page server dropdown in the plugin. The plugin's own UI reads the
+  `audiomuse_selected_server` localStorage choice when it matches one of its configured
+  Navidrome servers (or an explicit `?server=`), and sends `server` on its API calls. With
+  two Navidrome servers it also shows its own read-only server pill.
+
+Both tools resolve the core checkout root from the same two sources, in this order:
 
 1. `AUDIOMUSE_CORE` environment variable - a path to the AudioMuse-AI checkout root
 2. default: the sibling checkout `..\AudioMuse-AI` next to this repository root
 
-(The harness additionally accepts `--core PATH`, which overrides the environment variable.)
-A missing or incomplete core root stops startup with an error naming the missing entries
-and explaining how to set `AUDIOMUSE_CORE`.
+The harness additionally accepts `--core PATH` / `--core=PATH`, which takes precedence
+over both (the browser runner has no `--core` flag; set `AUDIOMUSE_CORE` or use the sibling
+checkout). A missing or incomplete core root stops startup with an error naming the missing
+entries and explaining how to set `AUDIOMUSE_CORE`.
 
 The harness runs the **real plugin code** and the **real core page shell**, and replaces
 only the heavy backend edges (database, media server, IVF index, `/api/demo`, audio
@@ -31,13 +59,15 @@ mapping, server scoping and the core plugin layout are all exercised for real.
 
 | Layer | Real or stub? |
 | --- | --- |
-| Core `plugin/api.py` `render_page`, real core `templates/plugin_page.html` -> `includes/layout.html` | **Real**, from the core checkout (`$AUDIOMUSE_CORE/templates`, `$AUDIOMUSE_CORE/static`: `style.css`, `menu.css`, `menu.js`, `server_selector.js`, sidebar, scope chip) |
+| Core `plugin/api.py` `render_page`, real core `templates/plugin_page.html` -> `includes/layout.html` | **Real**, from the stock core checkout (`$AUDIOMUSE_CORE/templates`, `$AUDIOMUSE_CORE/static`: `style.css`, `menu.css`, `menu.js`, `server_selector.js`, sidebar; any sidebar server picker or `Catalogue` scope chip is stock core chrome) |
 | `plugins/playlist_suggestions/__init__.py` blueprint, routes and validation | **Real**, from this repository (loaded through the real `register(ctx)` and the `audiomuse_plugins` namespace package pointed at `<this repo>/plugins`) |
 | `service.py` (playlist normalisation, profile, exclusions, ranking orchestration, append/idempotency, error mapping) | **Real** |
 | `recommender.py` (profile centroid, cosine fit, artist cap, duplicate suppression) | **Real** |
 | `plugins/playlist_suggestions/templates/playlist_suggestions.html`, `plugins/playlist_suggestions/static/playlist_suggestions.css`, `plugins/playlist_suggestions/static/playlist_suggestions.js` | **Real**, from this repository (served from the blueprint's `/assets` static route) |
 | `plugin.api.list_servers` / `use_server` / `get_tracks_by_ids` / `get_db` | Stubbed: scenario servers, contextvar scope, mock catalogue, fake cursor serving float32 embeddings |
-| `tasks.mediaserver.*`, `tasks.mediaserver.registry.*` | Stubbed: in-memory playlists, identity canonical ids, `availability_sql` returns `1=1` |
+| `tasks.mediaserver.get_all_playlists` / `get_playlist_track_ids` | Stubbed: in-memory playlists per scenario server |
+| `tasks.mediaserver.navidrome._add_to_playlist` (via `service.navidrome_backend = _NavidromeStub()`) | Stubbed: records every append in `state.appends` and mutates the in-memory playlist; returns truthy/falsy like the stock helper. The real stock `tasks.mediaserver.navidrome` module is imported by the plugin first, then replaced on `service` |
+| `tasks.mediaserver.registry.*` | Stubbed: identity canonical ids, `translate_ids` restricted to the selected server's catalogue/playlists, `availability_sql` returns `1=1` |
 | `tasks.ivf_manager.find_nearest_neighbors_by_vector` | Stubbed to `[]`, so the real embedding-scan fallback runs |
 | `app_server_context.resolve_request_server_id` | Stubbed: resolves `server` query/body against the scenario servers |
 | `POST /api/demo` and `GET /api/recording_search/play/<id>` | Stubbed by the harness (real timing/null/503/500 behaviour, real 3 s WAV audio) |
@@ -45,12 +75,14 @@ mapping, server scoping and the core plugin layout are all exercised for real.
 
 ## Prerequisites
 
-* A companion **AudioMuse-AI core checkout** containing `config.py`, `plugin/api.py`,
-  `tasks/`, `templates/plugin_page.html` and `static/`. By default this is the sibling
-  checkout `..\AudioMuse-AI` next to this repository; otherwise set `AUDIOMUSE_CORE`
-  (e.g. `$env:AUDIOMUSE_CORE = 'D:\src\AudioMuse-AI'`).
-  Nothing in the core checkout is modified by the harness or browser suite, and the
-  core's own `plugins/` folder is not needed (it may even be absent).
+* A companion **stock AudioMuse-AI core checkout** containing `config.py`, `plugin/api.py`,
+  `tasks/`, `templates/plugin_page.html` and `static/`. The certification run uses stock
+  **v3.8.4** (`APP_VERSION = "v3.8.4"`); the plugin is v3.8.3-compatible and no core files
+  are changed. By default this is the sibling checkout `..\AudioMuse-AI` next to this
+  repository; otherwise set `AUDIOMUSE_CORE` (e.g.
+  `$env:AUDIOMUSE_CORE = 'D:\src\AudioMuse-AI'`). Nothing in the core checkout is modified
+  by the harness or browser suite, and the core's own `plugins/` folder is not needed (it
+  may even be absent).
 * Microsoft Edge at `C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`
   (override with `PSI_EDGE_PATH`).
 * A small local tooling folder at `<this repo>/.qa-tools/` that is **not committed**
@@ -109,9 +141,12 @@ Options: `--port 5177`, `--host 127.0.0.1`, `--scenario normal`, `--core PATH`,
 seconds (it imports the core config/database modules and the real plugin); DB connection
 warnings printed by core imports are silenced. On a successful start the harness prints
 the plugin repo, the exact plugin file loaded, the resolved core root and where it came
-from, and the core templates/static folders. If the core root is missing or incomplete,
-startup stops with an error listing the missing entries; if the plugin resolves outside
-`plugins/playlist_suggestions/` in this repo, it refuses to run.
+from, the core templates/static folders, and the `tasks` stubs in use
+(`mediaserver.get_all_playlists/get_playlist_track_ids`,
+`mediaserver.navidrome._add_to_playlist` via `service.navidrome_backend`,
+`mediaserver.registry.*`, `ivf_manager.find_nearest_neighbors_by_vector`). If the core
+root is missing or incomplete, startup stops with an error listing the missing entries; if
+the plugin resolves outside `plugins/playlist_suggestions/` in this repo, it refuses to run.
 
 The harness exposes the plugin page at `/plugins/playlist_suggestions/` and the real
 plugin API at:
@@ -148,8 +183,8 @@ Set with `--scenario`, `PSI_SCENARIO`, `GET/POST /__harness/scenario?name=...`, 
 
 | Scenario | Behaviour |
 | --- | --- |
-| `normal` | Two servers (Living Room default, Office Jellyfin), four playlists on the default server, 20 ranked songs, mixed demo availability |
-| `single_server` | Default server only: no sidebar picker, no scope chip, no plugin server pill |
+| `normal` | Two Navidrome servers (`srv-home` "Living Room" default, `srv-office` "Office Navidrome"): four playlists on the default server, two on Office, 20 ranked songs on the default, mixed demo availability |
+| `single_server` | Only the default Navidrome server: plugin server pill hidden; tests assert the plugin-owned pill/requests and do not depend on core-owned chrome |
 | `single_playlist` | Only `pl-focus` on the default server -> auto-selected on load |
 | `neural_off` | `POST /api/demo` answers 503 -> `Opening preview` fallback |
 | `demo_null` | `POST /api/demo` answers null times for every song -> `Opening preview` |
@@ -171,13 +206,15 @@ arrive after the newer one if the frontend did not abort/token-check.
 
 ## Mock data (`mock_data.py`)
 
-* **Servers**: `srv-home` "Living Room" (navidrome, default), `srv-office` "Office Jellyfin".
-* **Default-server playlists**
+* **Servers**: `srv-home` "Living Room" (`server_type: navidrome`, default) and `srv-office`
+  "Office Navidrome" (`server_type: navidrome`, non-default). Both scenario servers are
+  Navidrome; no Jellyfin/Emby/Plex/Lyrion fixtures are configured in the UI scenarios.
+* **Default-server (`srv-home`) playlists**
   * `pl-focus` "Deep Focus Flow" - 42 tracks (38 analysed seeds + 4 unanalysed), 20 candidates -> 12 suggestions at limit 12, 20 at limit 24.
   * `pl-empty` "Sunday Morning Coffee" - 0 tracks -> `empty_playlist`.
   * `pl-unanalysed` "Unanalysed Roadtrip" - 12 unanalysed tracks -> `no_analysis`.
   * `pl-full` "Everything Already In Here" - 62 tracks, every candidate already present -> `no_candidates`.
-* **Office-server playlists**: `pl-office` "Office Ambience" (8 seeds, 6 candidates `off-2001`..`off-2006`) and `pl-office-empty` "Lunch Break Queue".
+* **Office-server (`srv-office`) playlists**: `pl-office` "Office Ambience" (8 seeds, 6 candidates `off-2001`..`off-2006`) and `pl-office-empty` "Lunch Break Queue".
 * **Ranking is computed by the real code.** Each track has an 8-dim float32 embedding on an angle circle: playlist seeds cluster around angle 0, candidate `n` sits at `0.012 + n * 0.075` rad, so fit falls monotonically `0.9974, 0.9937, 0.9844, ... 0.1331` (100% -> 13%). The fake cursor serves candidate rows to `service._scan_embedding_candidates`; `recommender` scores and orders them. Nothing about the ranking or fits is hard-coded in the harness.
 * **Special rows**
   * `nav-1003` - very long title/artist/album.
@@ -202,14 +239,21 @@ Python on port `5199` with its working directory set to this repository root (a 
 process, so the latest backend/static files from this repo and the core templates/static
 are used), launches headless Edge through `playwright-core`, runs the tests serially,
 writes screenshots and `plugins/playlist_suggestions/dev/artifacts/ui-test-report.json`,
-then stops the harness. Runtime is about 80 s. The startup log prints the plugin repo
-and the exact plugin file loaded, the core root used, and the artifact directory.
+then stops the harness. A full run takes roughly 80-100 s. The runner's startup lines print
+the plugin repo, the exact plugin file loaded, the core root used, the Python interpreter
+and the artifact directory; the harness's own startup lines additionally list the `tasks`
+stubs (run the harness directly, or check them in the health/state output).
 
-The standalone-repo migration was recertified with this command against the sibling core
-checkout after the core's own `plugins/` folder had been removed: **40/40 tests passed**
-in 77.2 s, producing 36 screenshots plus the report. The report records the run timestamp
-(`at`), `pluginRepo`, `harnessPath`, `coreRoot`, `harness` URL, Edge path, artifact
-directory and per-test results.
+The **stock-core recertification** used this command against the sibling **stock
+AudioMuse-AI v3.8.4** checkout (`APP_VERSION = "v3.8.4"`, no core changes)
+with the real plugin from this repository: **40/40 tests passed in 91.6 s**, producing 36
+screenshots plus the report. The report records the run timestamp (`at`), `pluginRepo`,
+`harnessPath`, `coreRoot`, `coreVersion`, `harness` URL, Edge path, artifact directory,
+`durationMs` / `durationSeconds`, per-test results, and SHA-256 hashes of the six plugin
+production files (`pluginSha256`) and the stock core contract files used
+(`coreSha256`: `config.py`, `plugin/api.py`, `layout.html`, `plugin_page.html`,
+`server_selector.js`, `tasks/mediaserver/navidrome.py`). The hashes tie the committed report
+to the on-disk production files; rerun the suite after any production change.
 
 Useful flags / environment variables:
 
@@ -232,8 +276,8 @@ exactly the expected failures.
 
 | Area | Tests |
 | --- | --- |
-| Shell, theme, layout | `01` real core layout + plugin page clean load; `02` sidebar open + dark toggle via real `menu.js`, persists across reload; `33`/`34` prefers-color-scheme dark, list/player/added + toggling back to light; `28` single-server hides picker/scope chip/pill yet still scopes requests |
-| Playlists | `03` error -> Try again recovers; `04` empty list; `05` single playlist auto-selects + persists; `26` auto-restore after reload, stale saved id ignored; `27` Office server scoping (playlists, suggestions, demo, audio, add, other server untouched) |
+| Shell, theme, layout | `01` real stock core page shell (`active='plugins'`) + plugin page clean load: title, single `h1`, plugin/core CSS, hero, active Plugins submenu, plugin server pill + default Navidrome server, idle state, no overflow. Asserts plugin-owned chrome only, not core sidebar picker/Catalogue chip; `02` sidebar open + dark toggle via real `menu.js`, persists across reload; `33`/`34` prefers-color-scheme dark, list/player/added + toggling back to light; `28` single Navidrome server: plugin server pill hidden, yet every request still carries the server id (core chrome not asserted) |
+| Playlists | `03` error -> Try again recovers; `04` empty list; `05` single playlist auto-selects + persists; `26` auto-restore after reload, stale saved id ignored; `27` Office Navidrome scoping via `audiomuse_selected_server` **and** a fresh `?server=srv-office` page (playlists, suggestions, demo, audio, add, other server untouched) |
 | Suggestions | `06` ranking/order/fits/chips/summary/footer/long+special text; `07` Show more (limit 12 -> 24, appends to 20, hides when exhausted); `08` error -> Retry; `09` `empty_playlist` / `no_analysis` / `no_candidates` copy + actions; `25` Refresh suggestions re-reads playlist, excludes the newly added song and updates analyzed count; Refresh playlists keeps selection/rows |
 | Playback | `10` click row -> demo POST -> real WAV plays, row highlight, mini-player; `11` same-row pause/resume, mini-player toggle + stop; `12` switching rows while playing; `13` audio `ended` resets; `14` audio stream failure -> friendly toast + reset; `37` clicking the same row while its lookup is pending cancels and never fetches audio; `40` Show more while playing keeps playback + playing row, appended row can take over |
 | Demo fallback | `15` null times (nav-1007) and invalid times (nav-1008) -> `Opening preview`, `start=0&seconds=30`; `16` 503 neural disabled -> preview, lookup cached per song (2 demo calls for 3 plays); `17` 500 and `demo_null` -> preview |
@@ -264,12 +308,12 @@ tooling is covered by `.gitignore` and can be deleted before hand-off.
 | --- | --- |
 | `desktop-light-01-idle.png` | First load, desktop 1440x1000, real core shell, default collapsed sidebar |
 | `desktop-light-02-suggestions.png`, `desktop-light-03-suggestions.png` | Full page with 12 ranked suggestions, light theme |
-| `desktop-light-04-sidebar-open.png`, `desktop-light-11-sidebar-open.png` | Real sidebar open: full nav, server picker, active Plugins submenu, scope chip |
+| `desktop-light-04-sidebar-open.png`, `desktop-light-11-sidebar-open.png` | Real sidebar open: full nav, active Plugins submenu, the stock core's own sidebar server picker and `Catalogue` scope chip (stock v3.8.4 chrome), and the plugin's read-only `Server: Living Room` pill in the page |
 | `desktop-light-05-all-20-suggestions.png` | After Show more: 20 rows, button hidden |
 | `desktop-light-06-playing.png` | Demo playing: glowing row, equalizer, mini-player with `Demo` pill and progress |
 | `desktop-light-07-opening-preview.png`, `desktop-light-08-opening-preview-503.png` | Fallback playback labelled `Opening preview` (null times / 503) |
 | `desktop-light-09-added.png` | Playing row + added row (green check, `Added` chip, toast, track count 43) |
-| `desktop-light-10-single-server.png` | Single-server install: no scope chip, no server pill |
+| `desktop-light-10-single-server.png` | Single-server install on stock core: no plugin server pill and no core picker/scope chip; requests still carry `server=srv-home` |
 | `desktop-dark-01-idle.png` ... `desktop-dark-05-sidebar-open.png` | Dark theme idle / full list / playing / added / sidebar open |
 | `empty-00-no-playlists.png` | Playlist list empty |
 | `empty-01-playlist-empty.png`, `empty-02-no-analysis.png`, `empty-03-no-candidates.png` | Three empty-reason panels with copy + actions |
@@ -280,9 +324,38 @@ tooling is covered by `.gitignore` and can be deleted before hand-off.
 | `long-01-desktop-long-titles.png` | Long playlist/song/artist names wrapping on desktop |
 | `a11y-01-keyboard-focus.png`, `a11y-02-reduced-motion.png` | Keyboard focus ring on the row button; reduced-motion playback |
 | `xss-01-escaped-list.png`, `xss-02-escaped-toast.png` | Hostile strings shown as literal text in list/summary/option and in the toast |
-| `ui-test-report.json` | Run timestamp (`at`), plugin repo, harness path, core root, harness URL, Edge path, artifact directory, pass/fail per test with duration, failure messages, screenshot list |
+| `ui-test-report.json` | Run timestamp (`at`), plugin repo, harness path, `coreRoot`, `coreVersion`, harness URL, Edge path, artifact directory, `durationMs`/`durationSeconds`, total/passed/failed, pass/fail per test with duration, failure messages, screenshot list, and `pluginSha256`/`coreSha256` fingerprints of the production files exercised |
 
 ## Defects found during browser verification
+
+### Stock-core migration verification (Navidrome-only build)
+
+After the plugin moved to Navidrome-only and the companion core was restored to stock
+v3.8.4, the suite was rerun against the real plugin and stock core: **40/40 passed** (see
+`ui-test-report.json`). No production defect was found in the new build. The migration
+changes were harness/test-only:
+
+* `harness.py` now stubs `mediaserver.get_all_playlists` / `get_playlist_track_ids`, the
+  stock Navidrome backend via `service.navidrome_backend = _NavidromeStub()` with
+  `_add_to_playlist(playlist_id, item_ids, user_creds=None)`, `mediaserver.registry.*` and
+  `ivf_manager`; appends are still recorded as `state.appends`.
+* `mock_data.py` scenarios configure two Navidrome servers: `srv-home` "Living Room"
+  (default) and `srv-office` "Office Navidrome" (previously Jellyfin). Server ids used by
+  the request assertions are unchanged.
+* Tests `01`, `27` and `28` no longer assert the core-owned sidebar picker, scope chip or
+  `multi-server` body class. `27` asserts the plugin's own `audiomuse_selected_server`
+  selection and additionally a fresh `?server=srv-office` page; `28` asserts the
+  plugin-owned pill and request scoping only. `20`'s message now names the Navidrome append
+  helper.
+
+Observation (not a defect): stock v3.8.4 renders its core sidebar server picker and a
+`Catalogue` scope chip on the plugin page when two or more servers exist (the stock layout
+maps `active='plugins'` to catalogue scope). Those are core-owned chrome; the plugin's own
+server choice still comes from localStorage / `?server=` and is sent on every API call.
+Because the browser tests assert plugin-owned UI rather than that core chrome, they are
+not tied to the v3.8.4-only picker/chip markup.
+
+### Earlier defects (fixed)
 
 Both were found by the Playwright suite against the real backend + real frontend and are
 **fixed and retested** (tests `22` and `38`).
@@ -314,7 +387,7 @@ Strengths:
 * Ranked rows scan well: rank, play affordance, title, artist/album, BPM/energy/key chips, fit % with a miniature bar and tier colour, then a clearly separated circular +. The 100% -> 13% range reads naturally; missing metadata degrades to just fewer chips (no empty pills).
 * State changes are unmistakable: playing row gets an accent rail, tinted background, purple equalizer button and animated bars; added row turns the + into a green check with an `Added` chip while keeping the row playable; errors use a red-tinted inline alert / toast; the mini-player uses a dark glass card with a cyan `Demo` pill vs amber `Opening preview` pill, so the fallback is honestly labelled.
 * Long content degrades gracefully: desktop wraps titles to two lines and ellipsizes artist/album with separators; the summary name wraps to three lines without pushing the Refresh button; long playlist names ellipsize in the native select; mobile clamps titles to two lines and hides album/energy chips, keeping the + target and fit visible.
-* Dark theme is genuinely themed (not an inverted afterthought): cards, rows, chips, toast, player and empty/error panels all follow the dark palette with good text contrast; toggling from the real core sidebar re-themes the plugin and persists across reload. The sidebar-open view confirms the picker, active Plugins submenu and scope chip line up with the core layout.
+* Dark theme is genuinely themed (not an inverted afterthought): cards, rows, chips, toast, player and empty/error panels all follow the dark palette with good text contrast; toggling from the real core sidebar re-themes the plugin and persists across reload. The sidebar-open view confirms the stock core's sidebar picker and `Catalogue` scope chip, the active Plugins submenu and the plugin's own server pill line up with the core layout.
 * Error and recovery paths look designed, not accidental: inline playlist alert with Try again, queue error with Retry, add error toast with the + visibly re-enabled, audio failure toast with player hidden.
 * Mobile composition (390 px): everything stays inside the viewport (no horizontal scroll); touch targets for + and player controls are ~40 px; the mini-player stays docked at the bottom above the safe-area inset; the toast stacks above it when playing.
 
@@ -328,15 +401,16 @@ Non-blocking observations (not defects, none fixed):
 
 ## Limitations
 
-* No Postgres, real media server, neural fingerprint, IVFFlat index, or real audio extraction is exercised here; `/api/demo` and the audio stream are harness stubs with realistic contracts. The real append path is covered by `service` unit tests with mocked media-server modules and by core unit tests, not end-to-end against Jellyfin/Emby/Plex/Navidrome/Lyrion.
-* The core shell is rendered from the real templates, but only the sidebar/plugin-menu/theme/server-picker/scope-chip scripts and endpoints needed by the layout are present. Other sidebar links resolve to `url_for` stubs (`/__stub/...`) and return placeholder text; auth is disabled and the user is an admin; global search/filters/notifications are not loaded.
+* **Navidrome only.** Only servers whose `server_type` is `navidrome` are listed. An explicit Jellyfin, Emby, Plex or Lyrion server is rejected with HTTP 400 `unsupported_server`, and an install with no Navidrome server answers 400 `navidrome_required`; playlists on those other providers cannot be listed or edited by this plugin. The harness scenarios configure Navidrome servers only; non-Navidrome rejection and no-Navidrome handling are covered by the plugin's unit tests, not by these browser tests.
+* No Postgres, real Navidrome server, neural fingerprint, IVFFlat index, or real audio extraction is exercised here; `/api/demo` and the audio stream are harness stubs with realistic contracts. The append flow is exercised through the real `service.add_song`/`_append_to_navidrome` against `_NavidromeStub._add_to_playlist` (which records appends and mutates in-memory playlists); the stock Navidrome helper's real HTTP/Subsonic behaviour and the plugin's service unit tests with mocked media-server modules are not an end-to-end test against a live Navidrome server.
+* The core shell is rendered from the real stock templates/scripts, but only the sidebar/plugin-menu/theme scripts and endpoints needed by the layout are present. The core's sidebar server picker and any scope chip are stock chrome rendered from the harness's scenario server list; the plugin does not configure or require them. Other sidebar links resolve to `url_for` stubs (`/__stub/...`) and return placeholder text; auth is disabled and the user is an admin; global search/filters/notifications are not loaded.
 * `plugin.api.config` is real (so limits/fallbacks come from core config), but `NEURAL_FINGERPRINT_ENABLED` and `/api/demo` behaviour are driven by the scenario, not by config/env.
 * The embedding scan is served by an in-memory fake cursor that ignores SQL; it validates the service's row handling/ranking, not SQL correctness. Index-neighbour path is not exercised (stub returns no neighbours so the scan fallback always runs).
 * One scenario is global per harness process; scenarios reset mutable playlists and logs.
 * Browser coverage is Edge/Chromium only (the installed engine); no Firefox/WebKit/Safari runs. Mobile is emulated at 390x844 with touch, not a physical device.
 * This harness complements, and does not replace, the backend unit tests: the plugin's own
   `test/unit/test_playlist_suggestions_recommender.py`, `test_playlist_suggestions_routes.py`
-  and `test_playlist_suggestions_service.py` in this repository, plus the companion core
-  checkout's `test/unit/test_mediaserver_append_playlist.py` and
-  `test/unit/test_plugin_page_scope.py`. The browser suite is the only end-to-end UI
-  evidence; it runs against the dev harness, not a deployed core instance.
+  and `test_playlist_suggestions_service.py` in this repository. The browser suite is the
+  only end-to-end UI evidence; it runs against the dev harness, not a deployed core
+  instance. The sibling core checkout is stock and is not modified or required to carry
+  playlist-suggestions tests.

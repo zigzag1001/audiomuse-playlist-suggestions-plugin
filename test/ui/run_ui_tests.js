@@ -27,6 +27,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -39,6 +40,46 @@ const EDGE_PATH = process.env.PSI_EDGE_PATH || 'C:/Program Files (x86)/Microsoft
 const CORE_ENV_VAR = 'AUDIOMUSE_CORE';
 const CORE_ROOT = path.resolve(process.env.AUDIOMUSE_CORE || path.join(REPO_ROOT, '..', 'AudioMuse-AI'));
 const PLUGIN_PATH = '/plugins/playlist_suggestions/';
+
+// Production files this browser run exercises, fingerprinted into the report so
+// the committed report can be tied to the exact on-disk plugin and stock core.
+const PLUGIN_PRODUCTION_FILES = [
+  'plugins/playlist_suggestions/__init__.py',
+  'plugins/playlist_suggestions/service.py',
+  'plugins/playlist_suggestions/recommender.py',
+  'plugins/playlist_suggestions/static/playlist_suggestions.js',
+  'plugins/playlist_suggestions/static/playlist_suggestions.css',
+  'plugins/playlist_suggestions/templates/playlist_suggestions.html',
+];
+const CORE_CONTRACT_FILES = [
+  'config.py',
+  'plugin/api.py',
+  'templates/includes/layout.html',
+  'templates/plugin_page.html',
+  'static/server_selector.js',
+  'tasks/mediaserver/navidrome.py',
+];
+
+function sha256File(file) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch (error) {
+    return null;
+  }
+}
+
+function productionFingerprint() {
+  const plugin = {};
+  for (const rel of PLUGIN_PRODUCTION_FILES) plugin[rel] = sha256File(path.join(REPO_ROOT, rel));
+  const core = {};
+  for (const rel of CORE_CONTRACT_FILES) core[rel] = sha256File(path.join(CORE_ROOT, rel));
+  let coreVersion = null;
+  try {
+    const match = fs.readFileSync(path.join(CORE_ROOT, 'config.py'), 'utf8').match(/^APP_VERSION\s*=\s*["']([^"']+)["']/m);
+    if (match) coreVersion = match[1];
+  } catch (error) { /* leave null */ }
+  return { coreVersion, pluginSha256: plugin, coreSha256: core };
+}
 
 const argv = process.argv.slice(2);
 function opt(name, fallback) {
@@ -454,10 +495,8 @@ test('01 shell: real core layout + plugin page loads with no console errors', as
       activeNav: Array.from(document.querySelectorAll('.sidebar-nav a.active')).map((a) => ({ text: a.textContent.trim(), href: a.getAttribute('href') })),
       pluginsSubmenu: Array.from(document.querySelectorAll('#plugins-submenu a')).map((a) => ({ text: a.textContent.trim(), href: a.getAttribute('href'), cls: a.className })),
       pluginsSubmenuVisible: (() => { const a = q('#plugins-submenu a'); return !!(a && a.offsetParent !== null); })(),
-      scopeChip: q('#page-scope-chip') ? { text: q('#page-scope-chip').textContent.trim(), cls: q('#page-scope-chip').className, inSection: !!q('#page-scope-chip').closest('section') } : null,
-      bodyClass: document.body.className,
       htmlClass: document.documentElement.className,
-      serverSelector: q('#server-selector') ? { value: q('#server-selector').value, options: Array.from(q('#server-selector').options).map((o) => o.textContent) } : null,
+      appServerId: q('#psi-app').dataset.serverId,
       serverPillHidden: q('#psi-server-pill').hidden,
       serverPillName: q('#psi-server-name').textContent.trim(),
       selectOptions: Array.from(q('#psi-playlist-select').options).map((o) => ({ value: o.value, text: o.textContent })),
@@ -482,13 +521,14 @@ test('01 shell: real core layout + plugin page loads with no console errors', as
   assert.ok(info.pluginsSubmenu.some((a) => a.text === 'Playlist Suggestions' && a.cls === 'active'));
   assert.ok(info.pluginsSubmenu.some((a) => a.text === 'Manage Plugins'));
   assert.equal(info.pluginsSubmenuVisible, true, 'Plugins submenu should be expanded on the plugin page');
-  assert.ok(info.scopeChip, 'multi-server scope chip should render');
-  assert.equal(info.scopeChip.text, 'Per server');
-  assert.equal(info.scopeChip.inSection, true, 'chip should live inside the page title card (core section)');
-  assert.ok(info.bodyClass.includes('multi-server'));
   assert.equal(info.htmlClass.includes('dark-mode'), false);
-  assert.equal(info.serverSelector.value, 'srv-home');
-  assert.equal(info.serverSelector.options.length, 2);
+  // The plugin page is rendered by the stock core shell under the plugin's
+  // `active='plugins'` key. Any core-owned sidebar picker / catalogue scope
+  // chrome is intentionally NOT asserted here: the plugin's own server
+  // contract is the localStorage/`?server=` choice reflected in #psi-app and
+  // the plugin's own server pill, and it must work on stock cores with or
+  // without that chrome.
+  assert.equal(info.appServerId, 'srv-home', 'default Navidrome server is active');
   assert.equal(info.serverPillHidden, false);
   assert.equal(info.serverPillName, 'Living Room');
   assert.deepEqual(info.selectOptions, [
@@ -1409,7 +1449,7 @@ test('20 add already_present: treated as added with an explanatory toast and no 
   assert.ok(successToast.text.includes('marked as added'), `toast: ${successToast.text}`);
   const state = await hState();
   assert.equal(reqs(state, 'POST', '/api/add').length, 1);
-  assert.deepEqual(state.appends, [], 'the real service short-circuits before calling add_tracks_to_playlist');
+  assert.deepEqual(state.appends, [], 'the real service short-circuits before calling the Navidrome append helper');
   assert.equal(reqs(state, 'POST', '/api/demo').length, 0);
   assertClean(diag);
 });
@@ -1765,7 +1805,7 @@ test('26 persistence: last playlist per server is auto-restored on reload; a sta
   assertClean(diag);
 });
 
-test('27 servers: the sidebar-selected Office server scopes playlists, suggestions, demo and add requests', async () => {
+test('27 servers: the localStorage-selected Office Navidrome server scopes playlists, suggestions, demo and add requests', async () => {
   await hReset('normal');
   const { page, diag } = await openPage({
     initScript: () => {
@@ -1778,14 +1818,12 @@ test('27 servers: the sidebar-selected Office server scopes playlists, suggestio
   const initial = await page.evaluate(() => ({
     serverPillHidden: document.querySelector('#psi-server-pill').hidden,
     serverPillName: document.querySelector('#psi-server-name').textContent.trim(),
-    serverSelector: document.querySelector('#server-selector').value,
     options: Array.from(document.querySelector('#psi-playlist-select').options).map((o) => ({ value: o.value, text: o.textContent })),
     appServerId: document.querySelector('#psi-app').dataset.serverId,
     summaryHidden: document.querySelector('#psi-summary').hidden,
   }));
   assert.equal(initial.serverPillHidden, false);
-  assert.equal(initial.serverPillName, 'Office Jellyfin');
-  assert.equal(initial.serverSelector, 'srv-office');
+  assert.equal(initial.serverPillName, 'Office Navidrome');
   assert.equal(initial.appServerId, 'srv-office');
   assert.equal(initial.summaryHidden, true, 'two Office playlists means no auto-selection');
   assert.deepEqual(initial.options, [
@@ -1838,25 +1876,48 @@ test('27 servers: the sidebar-selected Office server scopes playlists, suggestio
   assert.equal(focus.track_ids.length, 42, 'the other server must stay untouched');
   assert.equal(state.playlists['srv-office'].find((p) => p.id === 'pl-office').track_ids.length, 9);
   assertClean(diag);
+
+  // The plugin's own `?server=` choice must also pick the Office Navidrome
+  // server for a fresh browser with no stored selection. (This is the
+  // plugin's localStorage/?server= contract, independent of any core-owned
+  // sidebar picker chrome.)
+  const deep = await openPage();
+  await deep.page.goto(`${HARNESS}${PLUGIN_PATH}?server=srv-office`, { waitUntil: 'domcontentloaded' });
+  await waitReady(deep.page);
+  await waitOptions(deep.page, 3);
+  await deep.page.waitForTimeout(250);
+  const linked = await deep.page.evaluate(() => ({
+    serverPillHidden: document.querySelector('#psi-server-pill').hidden,
+    serverPillName: document.querySelector('#psi-server-name').textContent.trim(),
+    appServerId: document.querySelector('#psi-app').dataset.serverId,
+    options: Array.from(document.querySelector('#psi-playlist-select').options).map((o) => ({ value: o.value, text: o.textContent })),
+    stored: localStorage.getItem('audiomuse_selected_server'),
+  }));
+  assert.equal(linked.stored, null, 'the deep link must not depend on a stored selection');
+  assert.equal(linked.serverPillHidden, false);
+  assert.equal(linked.serverPillName, 'Office Navidrome');
+  assert.equal(linked.appServerId, 'srv-office');
+  assert.deepEqual(linked.options, initial.options);
+  const linkedState = await hState();
+  const linkedPlaylistCalls = reqs(linkedState, 'GET', '/api/playlists');
+  assert.equal(linkedPlaylistCalls.length, 2, 'the fresh page loads the Office playlists once');
+  assert.deepEqual(linkedPlaylistCalls[1].query, { server: 'srv-office' });
+  assertClean(deep.diag);
 });
 
-test('28 single server: no pill or scope chip, yet requests still carry the selected server', async () => {
+test('28 single server: no multi-server pill, yet requests still carry the selected server', async () => {
   await hReset('single_server');
   const { page, diag } = await openPage();
   await gotoPlugin(page);
   await waitOptions(page, 5);
   await page.waitForTimeout(200);
   const shell = await page.evaluate(() => ({
-    bodyClass: document.body.className,
-    chip: !!document.querySelector('#page-scope-chip'),
-    serverSelector: !!document.querySelector('#server-selector'),
     pillHidden: document.querySelector('#psi-server-pill').hidden,
     appServerId: document.querySelector('#psi-app').dataset.serverId,
     options: document.querySelectorAll('#psi-playlist-select option').length,
   }));
-  assert.equal(shell.bodyClass.includes('multi-server'), false);
-  assert.equal(shell.chip, false, 'no scope chip when only one server exists');
-  assert.equal(shell.serverSelector, false, 'no sidebar picker when only one server exists');
+  // Only the plugin-owned multi-server affordance is asserted here; core
+  // shell chrome (if any) is owned by the stock core version, not this plugin.
   assert.equal(shell.pillHidden, true, 'server pill is hidden on single-server installs');
   assert.equal(shell.appServerId, 'srv-home', 'the default server id is still part of config');
   assert.equal(shell.options, 5);
@@ -2733,9 +2794,11 @@ async function main() {
     edge: EDGE_PATH,
     artifacts: ARTIFACTS,
     durationMs: totalMs,
+    durationSeconds: Number((totalMs / 1000).toFixed(1)),
     total: selected.length,
     passed: selected.length - failed,
     failed,
+    ...productionFingerprint(),
     results,
     screenshots: savedShots,
   };

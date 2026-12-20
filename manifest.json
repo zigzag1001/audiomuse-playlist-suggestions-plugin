@@ -4,7 +4,7 @@
       "id": "playlist_suggestions",
       "name": "Playlist Suggestions",
       "author": "zigzag1001",
-      "description": "Pick a media-server playlist and get songs that fit the rest of it. Each suggestion shows how closely it matches the playlist's analysed songs; click a song to hear its demo and press + to append it to the playlist.",
+      "description": "Pick a Navidrome playlist and get songs that fit the rest of it. Each suggestion shows how closely it matches the playlist's analysed songs; click a song to hear its demo and press + to append it to the playlist. Navidrome only.",
       "pluginUrl": "https://raw.githubusercontent.com/zigzag1001/audiomuse-playlist-suggestions-plugin/main/plugin.json"
     }
   ]

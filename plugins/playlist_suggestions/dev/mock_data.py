@@ -26,8 +26,8 @@ SERVERS = [
     },
     {
         'server_id': 'srv-office',
-        'name': 'Office Jellyfin',
-        'server_type': 'jellyfin',
+        'name': 'Office Navidrome',
+        'server_type': 'navidrome',
         'is_default': False,
     },
 ]
@@ -343,8 +343,8 @@ def build_dataset(scenario='normal'):
 
 
 SCENARIOS = {
-    'normal': 'two servers, 4 playlists, 20 ranked songs, mix of demo availability',
-    'single_server': 'only the default server (no server pill, no scope chip)',
+    'normal': 'two Navidrome servers, 4 playlists on the default one, 20 ranked songs, mix of demo availability',
+    'single_server': 'only the default Navidrome server (no multi-server pill or controls)',
     'single_playlist': 'one playlist on the default server (auto-select)',
     'neural_off': '/api/demo answers 503 (neural fingerprint disabled) -> opening preview',
     'demo_null': '/api/demo answers null times for every song -> opening preview',

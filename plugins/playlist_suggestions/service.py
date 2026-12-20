@@ -6,18 +6,22 @@
 # the terms of the GNU Affero General Public License v3.0. See the LICENSE file
 # in the project root or <https://github.com/NeptuneHub/AudioMuse-AI/blob/main/LICENSE>
 
-"""Playlist Suggestions service layer: playlists, profile ranking, safe append.
+"""Playlist Suggestions service layer for Navidrome: playlists, ranking, safe append.
 
 Main Features:
-* Lists the media-server playlists of the selected server and normalises the
+* Only accepts Navidrome servers. Other media-server types (Jellyfin, Emby,
+  Plex, Lyrion) are rejected with a clear ``unsupported_server`` error.
+* Lists the Navidrome playlists of the selected server and normalises the
   provider-specific shapes into ``id``, ``name`` and an optional ``track_count``.
 * Builds a playlist profile from the analysed songs already in the playlist and
   ranks new songs by their average cosine similarity to every usable seed song.
 * Retrieves candidate pools from the core audio IVF index (scoped to the selected
   server) and falls back to a bounded, keyset-paged embedding scan when the index
   is unavailable or does not yield enough candidates.
-* Adds one song to the end of the chosen playlist through the core append API,
-  checking for duplicates first so repeated clicks never add the same song twice.
+* Adds one song to the end of the chosen playlist through Navidrome's existing
+  ``updatePlaylist`` helper, checking for duplicates first so repeated clicks
+  never add the same song twice. It never clears, deletes or recreates the
+  playlist.
 * Never writes to the database and never returns internal ``fp_`` ids: every
   recommendation and playlist id in a response is the selected server's own id.
 """
@@ -33,6 +37,11 @@ from tasks.mediaserver import registry
 
 from . import recommender
 
+try:
+    from tasks.mediaserver import navidrome as navidrome_backend
+except Exception:  # pragma: no cover - only on a core without the Navidrome backend
+    navidrome_backend = None
+
 logger = plugin_api.logger
 
 DEFAULT_LIMIT = 12
@@ -47,6 +56,16 @@ _PLAYLIST_OK = 'ok'
 _EMBEDDING_SCAN_PAGE = 2000
 _EMBEDDING_SCAN_MAX_CANDIDATES = 1000
 _INDEX_POOL_MAX = 500
+
+SUPPORTED_SERVER_TYPE = 'navidrome'
+_NAVIDROME_REQUIRED_MESSAGE = (
+    'Playlist Suggestions requires a Navidrome music server. Add a Navidrome server '
+    'in Settings > Servers, then reload this page.'
+)
+_UNSUPPORTED_SERVER_MESSAGE = (
+    'Playlist Suggestions only supports Navidrome servers. Choose a Navidrome server '
+    'or add one in Settings > Servers.'
+)
 
 
 class ServiceError(Exception):
@@ -148,26 +167,38 @@ def _normalize_playlists(raw_playlists):
     return items
 
 
-def _server_rows():
+def _all_server_rows():
     rows = plugin_api.list_servers() or []
     return [row for row in rows if isinstance(row, dict) and row.get('server_id')]
+
+
+def _is_navidrome(row):
+    return str(row.get('server_type') or '').strip().casefold() == SUPPORTED_SERVER_TYPE
+
+
+def _server_rows():
+    return [row for row in _all_server_rows() if _is_navidrome(row)]
 
 
 def _selected_server(server_id):
     rows = _server_rows()
     if server_id:
         wanted = str(server_id)
-        for row in rows:
+        for row in _all_server_rows():
             if (
                 str(row.get('server_id')) == wanted
                 or str(row.get('name') or '').casefold() == wanted.casefold()
             ):
+                if not _is_navidrome(row):
+                    raise ServiceError(_UNSUPPORTED_SERVER_MESSAGE, 400, 'unsupported_server')
                 return row
         raise ServiceError('The selected music server no longer exists.', 400, 'unknown_server')
     for row in rows:
         if row.get('is_default'):
             return row
-    return rows[0] if rows else None
+    if rows:
+        return rows[0]
+    raise ServiceError(_NAVIDROME_REQUIRED_MESSAGE, 400, 'navidrome_required')
 
 
 def _public_server(server):
@@ -551,9 +582,30 @@ def suggest(playlist_id, limit=DEFAULT_LIMIT, server_id=None):
 
 def _append_error_message():
     return (
-        'The music server did not accept the song. Check that the playlist still exists and that '
-        'the configured media-server user may edit it, then try again.'
+        'Navidrome did not accept the song. Check that the playlist still exists and that '
+        'the configured Navidrome user may edit it, then try again.'
     )
+
+
+def _append_to_navidrome(playlist_id, provider_song_id):
+    """Append one provider song id to an existing playlist using Navidrome itself.
+
+    AudioMuse-AI's stock Navidrome backend already has the low-level
+    ``_add_to_playlist`` helper (Subsonic ``updatePlaylist`` with
+    ``songIdToAdd``); it does not expose a public append function. Calling the
+    helper directly keeps the playlist id and existing entries and only adds
+    the song at the end. The caller has already checked for duplicates and
+    translated the catalogue id to Navidrome's own track id.
+    """
+    add_to_playlist = getattr(navidrome_backend, '_add_to_playlist', None)
+    if not callable(add_to_playlist):
+        raise ServiceError(
+            'This AudioMuse-AI build does not provide the Navidrome playlist update helper '
+            'needed to add songs to an existing playlist.',
+            501,
+            'append_unsupported',
+        )
+    return add_to_playlist(playlist_id, [provider_song_id])
 
 
 def add_song(playlist_id, item_id, server_id=None):
@@ -589,42 +641,21 @@ def add_song(playlist_id, item_id, server_id=None):
                 404,
                 'song_not_found',
             )
-        add_tracks = getattr(mediaserver, 'add_tracks_to_playlist', None)
-        if not callable(add_tracks):
-            raise ServiceError(
-                'This AudioMuse-AI core cannot append to an existing playlist safely. Install the version '
-                'of AudioMuse-AI that includes the add_tracks_to_playlist API, then try again.',
-                501,
-                'core_update_required',
-            )
+        provider_song_id = str(available[canonical_id])
         try:
-            added = add_tracks(playlist_id, [canonical_id])
-        except ValueError as exc:
-            logger.warning(
-                'Playlist Suggestions: media server rejected the song mapping for %s', playlist_id
-            )
-            raise ServiceError(
-                'That song is not available on the selected music server. Refresh the suggestions and try again.',
-                404,
-                'song_not_found',
-            ) from exc
-        except NotImplementedError as exc:
-            logger.exception(
-                'Playlist Suggestions: adding to playlists is not supported on this media server'
-            )
-            raise ServiceError(
-                'Adding songs to an existing playlist is not supported for this music-server type.',
-                501,
-                'append_unsupported',
-            ) from exc
+            added = _append_to_navidrome(playlist_id, provider_song_id)
+        except ServiceError:
+            raise
         except Exception as exc:
             logger.exception(
-                'Playlist Suggestions: appending %s to playlist %s failed', item_id, playlist_id
+                'Playlist Suggestions: appending %s to Navidrome playlist %s failed',
+                item_id,
+                playlist_id,
             )
             raise ServiceError(_append_error_message(), 502, 'append_failed') from exc
         if not added:
             logger.warning(
-                'Playlist Suggestions: media server append returned failure for playlist %s',
+                'Playlist Suggestions: Navidrome append returned failure for playlist %s',
                 playlist_id,
             )
             raise ServiceError(_append_error_message(), 502, 'append_failed')
